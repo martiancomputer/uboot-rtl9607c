@@ -461,7 +461,6 @@ static void tftp_handler(uchar *pkt, unsigned dest, struct in_addr sip,
 	__be16 proto;
 	__be16 *s;
 	int i;
-	u16 timeout_val_rcvd;
 
 	if (dest != tftp_our_port) {
 			return;
@@ -538,47 +537,53 @@ static void tftp_handler(uchar *pkt, unsigned dest, struct in_addr sip,
 		debug("\n");
 		tftp_state = STATE_OACK;
 		tftp_remote_port = src;
-		/*
-		 * Check for 'blksize' option.
-		 * Careful: "i" is signed, "len" is unsigned, thus
-		 * something like "len-8" may give a *huge* number
-		 */
-		for (i = 0; i+8 < len; i++) {
-			if (strcasecmp((char *)pkt + i, "blksize") == 0) {
-				tftp_block_size = (unsigned short)
-					dectoul((char *)pkt + i + 8, NULL);
-				debug("Blocksize oack: %s, %d\n",
-				      (char *)pkt + i + 8, tftp_block_size);
-				if (tftp_block_size > tftp_block_size_option) {
-					printf("Invalid blk size(=%d)\n",
-					       tftp_block_size);
-					tftp_state = STATE_INVALID_OPTION;
-				}
+		/* Walk complete option pairs. The final NUL bounds each strlen. */
+		for (i = 0; i < len;) {
+			const char *name = (char *)pkt + i;
+			const char *value;
+			ulong number = 0;
+			bool blocksize = !strcasecmp(name, "blksize");
+			bool timeout = !strcasecmp(name, "timeout");
+			bool window = !strcasecmp(name, "windowsize");
+			bool size = IS_ENABLED(CONFIG_TFTP_TSIZE) &&
+				    !strcasecmp(name, "tsize");
+
+			i += strlen(name) + 1;
+			if (!*name || i == len)
+				goto invalid_oack;
+			value = (char *)pkt + i;
+			i += strlen(value) + 1;
+			if (!blocksize && !timeout && !window && !size)
+				continue;
+			if (!*value)
+				goto invalid_oack;
+			for (; *value; value++) {
+				unsigned int digit = *value - '0';
+
+				if (digit > 9 || number > (UINT_MAX - digit) / 10)
+					goto invalid_oack;
+				number = number * 10 + digit;
 			}
-			if (strcasecmp((char *)pkt + i, "timeout") == 0) {
-				timeout_val_rcvd = (unsigned short)
-					dectoul((char *)pkt + i + 8, NULL);
-				debug("Timeout oack: %s, %d\n",
-				      (char *)pkt + i + 8, timeout_val_rcvd);
-				if (timeout_val_rcvd != (timeout_ms / 1000)) {
-					printf("Invalid timeout val(=%d s)\n",
-					       timeout_val_rcvd);
-					tftp_state = STATE_INVALID_OPTION;
-				}
-			}
-#ifdef CONFIG_TFTP_TSIZE
-			if (strcasecmp((char *)pkt + i, "tsize") == 0) {
-				tftp_tsize = dectoul((char *)pkt + i + 6,
-						     NULL);
-				debug("size = %s, %u\n",
-				      (char *)pkt + i + 6, tftp_tsize);
-			}
+			if (blocksize) {
+				if (number < 8 || number > tftp_block_size_option)
+					goto invalid_oack;
+				tftp_block_size = number;
+			} else if (timeout) {
+				if (number != timeout_ms / 1000 || number > 255)
+					goto invalid_oack;
+			} else if (window) {
+				if (
+#ifdef CMD_TFTPPUT
+				    tftp_put_active ||
 #endif
-			if (strcasecmp((char *)pkt + i,  "windowsize") == 0) {
-				tftp_windowsize =
-					dectoul((char *)pkt + i + 11, NULL);
-				debug("windowsize = %s, %d\n",
-				      (char *)pkt + i + 11, tftp_windowsize);
+				    tftp_window_size_option <= 1 ||
+				    !number || number > tftp_window_size_option)
+					goto invalid_oack;
+				tftp_windowsize = number;
+#ifdef CONFIG_TFTP_TSIZE
+			} else {
+				tftp_tsize = number;
+#endif
 			}
 		}
 
@@ -592,6 +597,10 @@ static void tftp_handler(uchar *pkt, unsigned dest, struct in_addr sip,
 		}
 #endif
 		tftp_send(); /* Send ACK or first data block */
+		break;
+invalid_oack:
+		tftp_state = STATE_INVALID_OPTION;
+		tftp_send();
 		break;
 	case TFTP_DATA:
 		if (len < 2)

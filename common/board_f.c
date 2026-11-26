@@ -914,23 +914,46 @@ static int initf_upl(void)
 	return 0;
 }
 
+#ifdef CONFIG_TARGET_PHOEBUS_RAM
+static void phoebus_uart_mark(unsigned char marker)
+{
+	volatile unsigned char *uart = (void *)0xb8002000;
+	unsigned int timeout = 0x10000;
+
+	while (timeout-- && !(uart[20] & 0x20))
+		;
+	if (uart[20] & 0x20)
+		uart[0] = marker;
+}
+#define PHOEBUS_MARK(c) phoebus_uart_mark(c)
+#else
+#define PHOEBUS_MARK(c) do { } while (0)
+#endif
+
 static void initcall_run_f(void)
 {
 	/*
 	 * Please do not add logic to this function (variables, if (), etc.).
 	 * For simplicity it should remain an ordered list of function calls.
 	 */
+	PHOEBUS_MARK('a');
 	INITCALL(setup_mon_len);
+	PHOEBUS_MARK('b');
 	INITCALL(initf_malloc);
 #if CONFIG_IS_ENABLED(OF_CONTROL)
+	PHOEBUS_MARK('c');
 	INITCALL(fdtdec_setup);
 #endif
 #if CONFIG_IS_ENABLED(TRACE_EARLY)
 	INITCALL(trace_early_init);
 #endif
+	PHOEBUS_MARK('d');
 	INITCALL(initf_upl);
+	PHOEBUS_MARK('e');
 	INITCALL(log_init);
+	PHOEBUS_MARK('f');
 	INITCALL(initf_bootstage); /* uses its own timer, so does not need DM */
+	PHOEBUS_MARK('g');
 	INITCALL(event_init);
 #if CONFIG_IS_ENABLED(BLOBLIST)
 	INITCALL(bloblist_init);
@@ -940,8 +963,11 @@ static void initcall_run_f(void)
 	INITCALL(console_record_init);
 #endif
 	INITCALL_EVT(EVT_FSP_INIT_F);
+	PHOEBUS_MARK('h');
 	INITCALL(arch_cpu_init);	/* basic arch cpu dependent setup */
+	PHOEBUS_MARK('i');
 	INITCALL(mach_cpu_init);	/* SoC/machine dependent CPU setup */
+	PHOEBUS_MARK('j');
 	INITCALL(initf_dm);
 #if CONFIG_IS_ENABLED(BOARD_EARLY_INIT_F)
 	INITCALL(board_early_init_f);
@@ -951,15 +977,21 @@ static void initcall_run_f(void)
 	INITCALL(get_clocks);		/* get CPU and bus clocks (etc.) */
 #endif
 #if !defined(CONFIG_M68K) || (defined(CONFIG_M68K) && !defined(CONFIG_MCFTMR))
+	PHOEBUS_MARK('k');
 	INITCALL(timer_init);		/* initialize timer */
 #endif
 #if CONFIG_IS_ENABLED(BOARD_POSTCLK_INIT)
 	INITCALL(board_postclk_init);
 #endif
+	PHOEBUS_MARK('l');
 	INITCALL(env_init);		/* initialize environment */
+	PHOEBUS_MARK('m');
 	INITCALL(init_baud_rate);	/* initialze baudrate settings */
+	PHOEBUS_MARK('n');
 	INITCALL(serial_init);		/* serial communications setup */
+	PHOEBUS_MARK('o');
 	INITCALL(console_init_f);	/* stage 1 init of console */
+	PHOEBUS_MARK('p');
 	INITCALL(display_options);	/* say that we are here */
 	INITCALL(display_text_info);	/* show debugging info if required */
 	INITCALL(checkcpu);
@@ -983,6 +1015,7 @@ static void initcall_run_f(void)
 	INITCALL(init_func_i2c);
 #endif
 	INITCALL(announce_dram_init);
+	PHOEBUS_MARK('q');
 	INITCALL(dram_init);		/* configure available RAM banks */
 #if CONFIG_IS_ENABLED(POST)
 	INITCALL(post_init_f);
@@ -1066,6 +1099,7 @@ static void initcall_run_f(void)
 	 */
 	INITCALL(cyclic_unregister_all);
 #if !CONFIG_IS_ENABLED(ARM) && !CONFIG_IS_ENABLED(SANDBOX)
+	PHOEBUS_MARK('r');
 	INITCALL(jump_to_copy);
 #endif
 }
@@ -1074,6 +1108,7 @@ void board_init_f(ulong boot_flags)
 {
 	struct board_f boardf;
 
+	PHOEBUS_MARK('E');
 	gd->flags = boot_flags;
 	gd->flags &= ~GD_FLG_HAVE_CONSOLE;
 	gd->boardf = &boardf;

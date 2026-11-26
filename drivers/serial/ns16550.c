@@ -105,7 +105,11 @@ static void serial_out_dynamic(struct ns16550_plat *plat, u8 *addr,
 			       int value)
 {
 	if (plat->flags & NS16550_FLAG_IO) {
+#ifdef CONFIG_MIPS
+		outb(value, (ulong)addr);
+#else
 		outb(value, addr);
+#endif
 	} else if (plat->reg_width == 4) {
 		if (plat->flags & NS16550_FLAG_ENDIAN) {
 			if (plat->flags & NS16550_FLAG_BE)
@@ -125,7 +129,11 @@ static void serial_out_dynamic(struct ns16550_plat *plat, u8 *addr,
 static int serial_in_dynamic(struct ns16550_plat *plat, u8 *addr)
 {
 	if (plat->flags & NS16550_FLAG_IO) {
+#ifdef CONFIG_MIPS
+		return inb((ulong)addr);
+#else
 		return inb(addr);
+#endif
 	} else if (plat->reg_width == 4) {
 		if (plat->flags & NS16550_FLAG_ENDIAN) {
 			if (plat->flags & NS16550_FLAG_BE)

@@ -22,6 +22,8 @@
 #include <net.h>
 #include <s_record.h>
 #include <serial.h>
+#include <time.h>
+#include <u-boot/schedule.h>
 #include <xyzModem.h>
 #include <asm/cache.h>
 #include <asm/global_data.h>
@@ -445,6 +447,45 @@ static int  his_pad_count;  /* number of pad chars he needs */
 static char his_pad_char;   /* pad chars he needs */
 static char his_quote;      /* quote chars he'll use */
 
+/* Keep the serial console recoverable if the host misses a baud change. */
+static bool load_serial_wait_key(int key)
+{
+	ulong start = get_timer(0);
+
+	while (get_timer(start) < 5000) {
+		if (tstc() && getchar() == key)
+			return true;
+		schedule();
+	}
+	return false;
+}
+
+#ifdef CONFIG_TARGET_PHOEBUS_RAM
+static bool phoebus_load_baud_supported(unsigned int baud)
+{
+	struct serial_device_info info;
+	unsigned int divisor, target, difference;
+
+	if (serial_getinfo(gd->cur_serial_dev, &info) || !info.clock ||
+	    !baud || baud > info.clock / 16)
+		return false;
+
+	divisor = DIV_ROUND_CLOSEST(info.clock, baud * 16);
+	if (!divisor || divisor > 0xffff)
+		return false;
+
+	target = baud * 16 * divisor;
+	difference = target > info.clock ? target - info.clock :
+					   info.clock - target;
+	if (difference <= target / 50)
+		return true;
+
+	printf("Requested baud %u differs from UART rate %u by more than 2%%\n",
+	       baud, info.clock / (16 * divisor));
+	return false;
+}
+#endif
+
 static int do_load_serial_bin(struct cmd_tbl *cmdtp, int flag, int argc,
 			      char *const argv[])
 {
@@ -468,7 +509,12 @@ static int do_load_serial_bin(struct cmd_tbl *cmdtp, int flag, int argc,
 		offset = hextoul(argv[1], NULL);
 	}
 	if (argc == 3) {
-		load_baudrate = (int)dectoul(argv[2], NULL);
+		char *end;
+		ulong baud = dectoul(argv[2], &end);
+
+		if (!*argv[2] || *end || baud > INT_MAX)
+			return CMD_RET_USAGE;
+		load_baudrate = baud;
 
 		/* default to current baudrate */
 		if (load_baudrate == 0)
@@ -476,6 +522,10 @@ static int do_load_serial_bin(struct cmd_tbl *cmdtp, int flag, int argc,
 	}
 
 	if (load_baudrate != current_baudrate) {
+#ifdef CONFIG_TARGET_PHOEBUS_RAM
+		if (!phoebus_load_baud_supported(load_baudrate))
+			return CMD_RET_FAILURE;
+#endif
 		printf("## Switch baudrate to %d bps and press ENTER ...\n",
 			load_baudrate);
 		udelay(50000);
@@ -483,9 +533,12 @@ static int do_load_serial_bin(struct cmd_tbl *cmdtp, int flag, int argc,
 		gd->baudrate = load_baudrate;
 		serial_setbrg();
 		udelay(50000);
-		for (;;) {
-			if (getchar() == '\r')
-				break;
+		if (!load_serial_wait_key('\r')) {
+			gd->baudrate = current_baudrate;
+			serial_setbrg();
+			printf("\nBaud handshake timed out. Console restored to %d bps.\n",
+			       current_baudrate);
+			return CMD_RET_FAILURE;
 		}
 	}
 
@@ -546,10 +599,8 @@ static int do_load_serial_bin(struct cmd_tbl *cmdtp, int flag, int argc,
 		gd->baudrate = current_baudrate;
 		serial_setbrg();
 		udelay(50000);
-		for (;;) {
-			if (getchar() == 0x1B) /* ESC */
-				break;
-		}
+		if (!load_serial_wait_key(0x1b))
+			printf("\nConsole restored to %d bps.\n", current_baudrate);
 	}
 
 	return rcode;

@@ -40,3 +40,5 @@ include $(srctree)/scripts/Makefile.dts
 
 # Add any required device tree compiler flags here
 DTC_FLAGS +=
+
+dtb-$(CONFIG_TARGET_PHOEBUS_RAM) += rtl9607cv2-phoebus-ram.dtb

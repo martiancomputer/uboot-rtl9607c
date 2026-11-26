@@ -123,7 +123,32 @@ ENTRY(_start)
 	.org 0x500
 #endif
 
+#ifdef CONFIG_TARGET_PHOEBUS_RAM
+	/* Diagnostic byte on the inherited UART, without changing its setup. */
+	.macro phoebus_mark byte
+	lui	t5, 0xb800
+	ori	t5, t5, 0x2000
+	li	t6, 0x10000
+.Lphoebus_wait\@:
+	lbu	t7, 20(t5)
+	andi	t7, t7, 0x20
+	bnez	t7, .Lphoebus_put\@
+	 addiu	t6, t6, -1
+	bnez	t6, .Lphoebus_wait\@
+	 nop
+	b	.Lphoebus_done\@
+	 nop
+.Lphoebus_put\@:
+	li	t7, \byte
+	sb	t7, 0(t5)
+.Lphoebus_done\@:
+	.endm
+#endif
+
 reset:
+#ifdef CONFIG_TARGET_PHOEBUS_RAM
+	phoebus_mark 0x41
+#endif
 	mtc0	zero, CP0_COUNT	# clear cp0 count for most accurate boot timing
 #if __mips_isa_rev >= 6
 	mfc0	t0, CP0_CONFIG, 5
@@ -151,7 +176,11 @@ reset:
 	 nop
 
 	/* Init CP0 Status */
-4:	mfc0	t0, CP0_STATUS
+4:
+#ifdef CONFIG_TARGET_PHOEBUS_RAM
+	phoebus_mark 0x42
+#endif
+	mfc0	t0, CP0_STATUS
 	and	t0, ST0_IMPL
 	or	t0, ST0_BEV | ST0_ERL | STATUS_SET
 	mtc0	t0, CP0_STATUS
@@ -191,6 +220,9 @@ wr_legacy:
 	mtc0	zero, CP0_WATCHHI
 
 wr_done:
+#ifdef CONFIG_TARGET_PHOEBUS_RAM
+	phoebus_mark 0x43
+#endif
 	/* Clear WP, IV and SW interrupts */
 	mtc0	zero, CP0_CAUSE
 
@@ -271,6 +303,9 @@ wr_done:
 # endif
 #endif
 
+#ifdef CONFIG_TARGET_PHOEBUS_RAM
+	phoebus_mark 0x44
+#endif
 	move	a0, zero		# a0 <-- boot_flags = 0
 	PTR_LA	t9, board_init_f
 

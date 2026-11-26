@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: GPL-2.0+
+/dts-v1/;
+
+/ {
+	model = "RTL9607cv2";
+	compatible = "realtek,rtl9607cv2";
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	chosen {
+		stdout-path = &uart0;
+	};
+
+	aliases {
+		serial0 = &uart0;
+		ethernet0 = &gmac0;
+	};
+
+	gmac0: ethernet@b8012000 {
+		compatible = "realtek,rtl9607cv2-luna-gmac";
+		reg = <0xb8012000 0x2000>;
+	};
+
+	uart0: serial@b8002000 {
+		compatible = "ns16550a";
+		reg = <0xb8002000 0x100>;
+		reg-shift = <2>;
+		reg-io-width = <1>;
+		clock-frequency = <197235200>;
+		bootph-all;
+	};
+};

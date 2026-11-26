@@ -12,6 +12,12 @@ choice
 	prompt "Target select"
 	optional
 
+config TARGET_PHOEBUS_RAM
+	bool "RTL9607Cv2 Phoebus RAM console"
+	select HAS_FIXED_TIMER_FREQUENCY
+	select SUPPORT_BIG_ENDIAN
+	select SUPPORTS_CPU_MIPS32_R2
+
 config TARGET_MALTA
 	bool "Support malta"
 	select HAS_FIXED_TIMER_FREQUENCY
@@ -195,6 +201,7 @@ endchoice
 
 source "board/imgtec/boston/Kconfig"
 source "board/imgtec/malta/Kconfig"
+source "board/realtek/phoebus/Kconfig"
 source "board/imgtec/xilfpga/Kconfig"
 source "arch/mips/mach-ath79/Kconfig"
 source "arch/mips/mach-mscc/Kconfig"

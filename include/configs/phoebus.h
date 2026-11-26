@@ -1,0 +1,9 @@
+/* SPDX-License-Identifier: GPL-2.0+ */
+#ifndef __CONFIG_PHOEBUS_H
+#define __CONFIG_PHOEBUS_H
+
+#define CFG_SYS_SDRAM_BASE	0x80000000
+#define CFG_SYS_SDRAM_SIZE	0x10000000
+#define CFG_SYS_INIT_SP_OFFSET	0x00400000
+
+#endif

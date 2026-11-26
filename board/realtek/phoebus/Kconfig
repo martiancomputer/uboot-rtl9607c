@@ -1,0 +1,12 @@
+if TARGET_PHOEBUS_RAM
+
+config SYS_BOARD
+	default "phoebus"
+
+config SYS_VENDOR
+	default "realtek"
+
+config SYS_CONFIG_NAME
+	default "phoebus"
+
+endif
