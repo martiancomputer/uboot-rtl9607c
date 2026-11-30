@@ -347,8 +347,8 @@ static int fit_config_add_hash(const void *fit, int image_noffset,
  * node paths: root + config + all referenced images with their hash,
  * cipher and dm-verity subnodes.
  *
- * Properties known not to be image references (description, compatible,
- * default, load-only) are skipped, so any new image type is covered by default.
+ * Non-image metadata properties are skipped through the shared classifier, so
+ * any new image type is covered by default.
  *
  * @fit:	FIT blob
  * @conf_noffset: Configuration node offset
@@ -399,10 +399,7 @@ int fit_config_get_signed_nodes(const void *fit, int conf_noffset,
 		if (!prop_name)
 			continue;
 
-		/* Skip properties that are not image references */
-		if (!strcmp(prop_name, FIT_DESC_PROP) ||
-		    !strcmp(prop_name, FIT_COMPAT_PROP) ||
-		    !strcmp(prop_name, FIT_DEFAULT_PROP))
+		if (!fit_config_prop_is_image_ref(prop_name))
 			continue;
 
 		img_count = fdt_stringlist_count(fit, conf_noffset, prop_name);
@@ -677,7 +674,7 @@ static int fit_config_verify_required_keys(const void *fit, int conf_noffset,
 	 * name root but different @ suffix to be equal
 	 */
 	if (strchr(name, '@')) {
-		printf("Configuration node '%s' contains '@'\n", name);
+		log_err("Configuration node '%s' contains '@'\n", name);
 		return -EPERM;
 	}
 
@@ -686,6 +683,8 @@ static int fit_config_verify_required_keys(const void *fit, int conf_noffset,
 	if (key_node < 0) {
 		debug("%s: No signature node found: %s\n", __func__,
 		      fdt_strerror(key_node));
+		if (CONFIG_IS_ENABLED(FIT_REQUIRE_CONFIG_SIGS))
+			return -EPERM;
 		return 0;
 	}
 
@@ -719,8 +718,8 @@ static int fit_config_verify_required_keys(const void *fit, int conf_noffset,
 					    noffset);
 		if (ret) {
 			if (reqd_policy_all) {
-				printf("Failed to verify required signature '%s'\n",
-				       fit_get_name(key_blob, noffset, NULL));
+				log_err("Failed to verify required signature '%s'\n",
+					fit_get_name(key_blob, noffset, NULL));
 				return ret;
 			}
 		} else {
@@ -730,9 +729,14 @@ static int fit_config_verify_required_keys(const void *fit, int conf_noffset,
 		}
 	}
 
-	if (reqd_sigs && !verified) {
-		printf("Failed to verify 'any' of the required signature(s)\n");
-		return -EPERM;
+	if (!verified) {
+		if (reqd_sigs) {
+			log_err("Failed to verify 'any' of the required signature(s)\n");
+			return -EPERM;
+		} else if (CONFIG_IS_ENABLED(FIT_REQUIRE_CONFIG_SIGS)) {
+			log_err("No suitable keys found for configuration verification\n");
+			return -EPERM;
+		}
 	}
 
 	return 0;

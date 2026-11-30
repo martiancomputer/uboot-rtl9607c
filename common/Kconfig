@@ -614,6 +614,12 @@ config DISPLAY_BOARDINFO_LATE
 	  the relocation phase. The board function checkboard() is called to do
 	  this.
 
+config DISPLAY_DRAM_CONFIG_VERBOSE
+	bool "Display additional information about DRAM layout"
+	help
+	  Display additional information about the board DRAM layout, including
+	  each bank start address, end address and size.
+
 menu "Start-up hooks"
 
 config CYCLIC
@@ -673,6 +679,8 @@ config EVENT_DEBUG
 	  events, such as event-type names. This adds to the code size of
 	  U-Boot so can be turned off for production builds.
 
+endif # EVENT
+
 config SPL_EVENT
 	bool  # General-purpose event-handling mechanism in SPL
 	depends on SPL
@@ -685,15 +693,17 @@ config SPL_EVENT
 
 	  See doc/develop/event.rst for more information.
 
+if SPL_EVENT
+
 config SPL_EVENT_DYNAMIC
 	bool
-	depends on SPL_EVENT && EVENT_DYNAMIC
+	depends on EVENT_DYNAMIC
 	help
 	  Enable this to support adding an event spy at runtime, without adding
 	  it to the EVENT_SPY*() linker list. This increases code size slightly
 	  but provides more flexibility for boards and subsystems that need it.
 
-endif # EVENT
+endif # SPL_EVENT
 
 config ARCH_EARLY_INIT_R
 	bool
@@ -880,12 +890,18 @@ config AVB_VERIFY
 	depends on MMC
 	depends on PARTITION_UUIDS
 	depends on FASTBOOT
+	select SHA256
 	help
 	  This option enables compilation of bootloader-dependent operations,
 	  used by Android Verified Boot 2.0 library (libavb). Includes:
 	  * Helpers to process strings in order to build OS bootargs.
-	  * Helpers to access MMC, similar to drivers/fastboot/fb_mmc.c.
+	  * Helpers to access block devices, similar to
+	    drivers/fastboot/fb_mmc.c.
 	  * Helpers to alloc/init/free avb ops.
+
+	  Only mmc is initialised by AVB itself. Any other interface must
+	  already be enumerated when AVB runs, either by the board code or by
+	  a command such as "usb start".
 
 if AVB_VERIFY
 
@@ -902,6 +918,55 @@ config AVB_BUF_SIZE
 	help
 	  AVB requires a buffer for memory transactions. This variable defines the
 	  buffer size.
+
+choice
+	prompt "Source of the trusted AVB root public key"
+	default AVB_ROOT_KEY_BUILTIN
+	help
+	  Selects where validate_vbmeta_public_key() obtains the trusted root
+	  key digest that the vbmeta signing key is compared against. This is
+	  the root of trust for the whole AVB chain.
+
+config AVB_ROOT_KEY_BUILTIN
+	bool "Built-in key hard-coded in avb_verify.c"
+	help
+	  Use the avb_root_pub[] blob compiled into U-Boot. By default this is
+	  the AVB reference/test key and is intended for development only;
+	  replace the blob for production use.
+
+config AVB_ROOT_KEY_TEE
+	bool "Read root key digest from OP-TEE"
+	depends on OPTEE_TA_AVB
+	help
+	  Obtain the SHA-256 digest of the trusted root key from OP-TEE secure
+	  storage, read as a named persistent value ("avb.root_pub_digest").
+	  The digest must be provisioned into the TEE beforehand. Integrity is
+	  provided by the TEE's (RPMB-backed) storage.
+
+config AVB_ROOT_KEY_BOARD
+	bool "SoC/board specific provider (weak function)"
+	help
+	  Obtain the trusted root key digest from a board/SoC specific strong
+	  definition of avb_read_root_key_digest() (for example reading a hash
+	  fused into OTP/eFuse). The default weak implementation fails closed,
+	  so a board that forgets to override it will refuse verification
+	  rather than silently trust a wrong key.
+
+endchoice
+
+config AVB_ROOT_KEY_TEE_NAME
+	string "TEE persistent-value name holding the root key digest"
+	depends on AVB_ROOT_KEY_TEE
+	default "avb.root_pub_digest"
+	help
+	  Named persistent value read from the OP-TEE AVB TA (via
+	  TA_AVB_CMD_READ_PERSIST_VALUE) that stores the 32-byte SHA-256 digest
+	  of the trusted root key. It must match the name used to provision the
+	  digest into the TEE. The TA prefixes stored names with "named_value_"
+	  internally, so this string is opaque to the TA; the "avb." prefix only
+	  follows libavb's named-persistent-value convention and does not collide
+	  with libavb's own reserved names (avb.persistent_digest.*,
+	  avb.managed_verity_mode).
 
 endif # AVB_VERIFY
 
@@ -986,8 +1051,10 @@ config UPDATE_COMMON
 
 config UPDATE_TFTP
 	bool "Auto-update using fitImage via TFTP"
-	depends on FIT && OF_LIBFDT && !MTD_NOR_FLASH
+	depends on FIT && OF_LIBFDT && !MTD_NOR_FLASH && NET
 	select UPDATE_COMMON
+	select CMD_NET
+	select CMD_TFTPBOOT
 	help
 	  This option allows performing update of NOR with data in fitImage
 	  sent via TFTP boot.
@@ -995,11 +1062,13 @@ config UPDATE_TFTP
 config UPDATE_TFTP_CNT_MAX
 	int "The number of connection retries during auto-update"
 	default 0
+	range 0 2147483647
 	depends on UPDATE_TFTP || DFU_TFTP
 
 config UPDATE_TFTP_MSEC_MAX
 	int "Delay in mSec to wait for the TFTP server during auto-update"
 	default 100
+	range 1 1073741823
 	depends on UPDATE_TFTP || DFU_TFTP
 
 config UPDATE_LOAD_ADDR

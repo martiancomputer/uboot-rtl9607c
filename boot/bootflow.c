@@ -580,6 +580,7 @@ int bootflow_scan_first(struct udevice *dev, const char *label,
 			if (iter->flags & BOOTFLOWIF_ALL)
 				return log_msg_ret("all", ret);
 		}
+		bootflow_free(bflow);
 		iter->err = ret;
 		ret = bootflow_scan_next(iter, bflow);
 		if (ret)
@@ -614,6 +615,7 @@ int bootflow_scan_next(struct bootflow_iter *iter, struct bootflow *bflow)
 				if (iter->flags & BOOTFLOWIF_ALL)
 					return log_msg_ret("all", ret);
 			}
+			bootflow_free(bflow);
 		} else {
 			log_debug("incr failed, err=%d\n", ret);
 			iter->err = ret;
@@ -632,10 +634,17 @@ void bootflow_init(struct bootflow *bflow, struct udevice *bootdev,
 	alist_init_struct(&bflow->images, struct bootflow_img);
 }
 
-void bootflow_free(struct bootflow *bflow)
+void bootflow_free_images(struct bootflow *bflow)
 {
 	struct bootflow_img *img;
 
+	alist_for_each(img, &bflow->images)
+		free(img->fname);
+	alist_empty(&bflow->images);
+}
+
+void bootflow_free(struct bootflow *bflow)
+{
 	free(bflow->name);
 	free(bflow->subdir);
 	free(bflow->fname);
@@ -645,9 +654,7 @@ void bootflow_free(struct bootflow *bflow)
 	free(bflow->fdt_fname);
 	free(bflow->bootmeth_priv);
 
-	alist_for_each(img, &bflow->images)
-		free(img->fname);
-	alist_empty(&bflow->images);
+	bootflow_free_images(bflow);
 }
 
 void bootflow_remove(struct bootflow *bflow)

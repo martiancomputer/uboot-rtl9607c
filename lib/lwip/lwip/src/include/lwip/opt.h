@@ -245,10 +245,28 @@
 /**
  * MEM_LIBC_MALLOC==1: Use malloc/free/realloc provided by your C-library
  * instead of the lwip internal allocator. Can save code size if you
- * already use it.
+ * already use it. Specialized case of MEM_CUSTOM_ALLOCATOR.
+ * @see MEM_CUSTOM_ALLOCATOR
  */
 #if !defined MEM_LIBC_MALLOC || defined __DOXYGEN__
 #define MEM_LIBC_MALLOC                 0
+#elif MEM_LIBC_MALLOC
+#define MEM_CUSTOM_ALLOCATOR            1
+#define MEM_CUSTOM_FREE                 free
+#define MEM_CUSTOM_MALLOC               malloc
+#define MEM_CUSTOM_CALLOC               calloc
+#endif
+
+/**
+ * MEM_CUSTOM_ALLOCATOR==1: Use malloc/free/realloc provided by a custom
+ * implementation instead of the lwip internal allocator. Can save code size if
+ * you already use it. If enabled, you have to define those functions:
+ *  \#define MEM_CUSTOM_FREE   my_free
+ *  \#define MEM_CUSTOM_MALLOC my_malloc
+ *  \#define MEM_CUSTOM_CALLOC my_calloc
+ */
+#if !defined MEM_CUSTOM_ALLOCATOR || defined __DOXYGEN__
+#define MEM_CUSTOM_ALLOCATOR            0
 #endif
 
 /**
@@ -671,7 +689,7 @@
 #endif
 
 /**
- * LWIP_VLAN_PCP==1: Enable outgoing VLAN taggning of frames on a per-PCB basis
+ * LWIP_VLAN_PCP==1: Enable outgoing VLAN tagging of frames on a per-PCB basis
  * for QoS purposes. With this feature enabled, each PCB has a new variable:
  * "netif_hints.tci" (Tag Control Identifier).
  * The TCI contains three fields: VID, CFI and PCP.
@@ -969,12 +987,12 @@
 #define LWIP_DHCP_MAX_DNS_SERVERS       DNS_MAX_SERVERS
 #endif
 
-/** LWIP_DHCP_DISCOVER_ADD_HOSTNAME: Set to 1 to include hostname opt in discover packets.
+/** LWIP_DHCP_DISCOVER_ADD_HOSTNAME: Set to 0 to not include hostname opt in discover packets.
  * If the hostname is not set in the DISCOVER packet, then some servers might issue an OFFER with hostname
  * configured and consequently reject the REQUEST with any other hostname.
  */
 #if !defined LWIP_DHCP_DISCOVER_ADD_HOSTNAME || defined __DOXYGEN__
-#define LWIP_DHCP_DISCOVER_ADD_HOSTNAME 0
+#define LWIP_DHCP_DISCOVER_ADD_HOSTNAME 1
 #endif /* LWIP_DHCP_DISCOVER_ADD_HOSTNAME */
 /**
  * @}
@@ -1610,10 +1628,22 @@
 /**
  * LWIP_PBUF_CUSTOM_DATA: Store private data on pbufs (e.g. timestamps)
  * This extends struct pbuf so user can store custom data on every pbuf.
+ * e.g.:
+ *  \#define LWIP_PBUF_CUSTOM_DATA   u32_t myref;
  */
 #if !defined LWIP_PBUF_CUSTOM_DATA || defined __DOXYGEN__
 #define LWIP_PBUF_CUSTOM_DATA
 #endif
+
+/**
+ * LWIP_PBUF_CUSTOM_DATA_INIT: Initialize private data on pbufs.
+ * e.g. for the above example definition:
+ *  \#define LWIP_PBUF_CUSTOM_DATA(p) (p)->myref = 0
+ */
+#if !defined LWIP_PBUF_CUSTOM_DATA_INIT || defined __DOXYGEN__
+#define LWIP_PBUF_CUSTOM_DATA_INIT(p)
+#endif
+
 /**
  * @}
  */
@@ -2238,7 +2268,7 @@
  * MEM_STATS==1: Enable mem.c stats.
  */
 #if !defined MEM_STATS || defined __DOXYGEN__
-#define MEM_STATS                       ((MEM_LIBC_MALLOC == 0) && (MEM_USE_POOLS == 0))
+#define MEM_STATS                       ((MEM_CUSTOM_ALLOCATOR == 0) && (MEM_USE_POOLS == 0))
 #endif
 
 /**
@@ -3191,6 +3221,73 @@
  */
 #ifdef __DOXYGEN__
 #define LWIP_HOOK_DHCP_PARSE_OPTION(netif, dhcp, state, msg, msg_type, option, len, pbuf, offset)
+#endif
+
+/**
+ * LWIP_HOOK_DHCP_RECV(netif, dhcp, pbuf):
+ * Called for a reply matching this client's hardware address and transaction
+ * ID, before parsing DHCP options or changing the client's lease state. This
+ * permits applications to consume ProxyDHCP replies without treating them as
+ * offers of a zero address. The hook must validate any options it consumes.
+ * Signature:\code{.c}
+ *   err_t my_hook(struct netif *netif, struct dhcp *dhcp, struct pbuf *pbuf);
+ * \endcode
+ * Arguments:
+ * - netif: receiving interface
+ * - dhcp: DHCP client on that interface
+ * - pbuf: complete DHCP reply, starting at the DHCP header
+ *
+ * Return ERR_OK to continue normal DHCP processing, or any other value to
+ * consume/discard the reply. Do not modify or free the pbuf. Copy any data
+ * needed after returning. The default hook leaves all replies to DHCP.
+ */
+#ifdef __DOXYGEN__
+#define LWIP_HOOK_DHCP_RECV(netif, dhcp, pbuf)
+#endif
+
+/**
+ * LWIP_HOOK_DHCP_HANDLE_OFFER(netif, dhcp, pbuf):
+ * Called after successfully parsing a matching DHCPOFFER while selecting,
+ * before accepting the offer and sending DHCPREQUEST.
+ * Signature:\code{.c}
+ *   err_t my_hook(struct netif *netif, struct dhcp *dhcp, struct pbuf *pbuf);
+ * \endcode
+ * Arguments:
+ * - netif: receiving interface
+ * - dhcp: DHCP client on that interface
+ * - pbuf: complete DHCP reply; the payload starts at the DHCP header
+ *
+ * Return ERR_OK to accept the offer, or another error to discard it. Do not
+ * modify or free the pbuf. Copy any metadata needed later, and do not publish
+ * it until an ACK is accepted and the client has bound the lease. Forget
+ * saved defaults when starting another discovery transaction.
+ */
+#ifdef __DOXYGEN__
+#define LWIP_HOOK_DHCP_HANDLE_OFFER(netif, dhcp, pbuf)
+#endif
+
+/**
+ * LWIP_HOOK_DHCP_HANDLE_ACK(netif, dhcp, pbuf):
+ * Called after parsing a matching DHCPACK in a state that accepts it, before
+ * applying the lease. Unlike LWIP_HOOK_DHCP_PARSE_OPTION, this hook sees the
+ * complete reply after the built-in option parser has succeeded. Applications
+ * can validate and save additional options without retaining partial results
+ * from a rejected packet.
+ * Signature:\code{.c}
+ *   err_t my_hook(struct netif *netif, struct dhcp *dhcp, struct pbuf *pbuf);
+ * \endcode
+ * Arguments:
+ * - netif: receiving interface
+ * - dhcp: DHCP client on that interface
+ * - pbuf: complete DHCP reply; the payload starts at the DHCP header
+ *
+ * Return ERR_OK to accept the ACK, or another error to discard it. The hook
+ * must not modify or free the pbuf and must copy any data it needs later.
+ * Address-conflict detection, if enabled, can still reject the offered address;
+ * do not publish saved configuration until the client has bound the lease.
+ */
+#ifdef __DOXYGEN__
+#define LWIP_HOOK_DHCP_HANDLE_ACK(netif, dhcp, pbuf)
 #endif
 
 /**

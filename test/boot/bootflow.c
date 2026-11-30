@@ -9,11 +9,13 @@
 #include <bootdev.h>
 #include <bootflow.h>
 #include <bootmeth.h>
+#include <bootmeth_rauc.h>
 #include <bootstd.h>
 #include <cli.h>
 #include <dm.h>
 #include <efi.h>
 #include <efi_loader.h>
+#include <efi_variable.h>
 #include <env.h>
 #include <expo.h>
 #include <mapmem.h>
@@ -38,6 +40,12 @@ extern U_BOOT_DRIVER(bootmeth_2script);
 
 /* Use this as the vendor for EFI to tell the app to exit boot services */
 static u16 __efi_runtime_data test_vendor[] = u"U-Boot testing";
+
+/*
+ * How the BLS entry written to the mmc1 image by setup_extlinux_bls_image()
+ * shows up in a bootflow listing
+ */
+#define BLS_BFLOW "  1  bls          ready   mmc          1  mmc1.bootdev.part_1       /loader/entries/4098b3f648d74c13b1f04ccfba7798e8-5.3.7-301.fc31.armv7hl.conf"
 
 static int inject_response(struct unit_test_state *uts)
 {
@@ -67,9 +75,14 @@ static int bootflow_cmd(struct unit_test_state *uts)
 	ut_assert_nextline("Scanning bootdev 'mmc2.bootdev':");
 	ut_assert_nextline("Scanning bootdev 'mmc1.bootdev':");
 	ut_assert_nextline("  0  extlinux     ready   mmc          1  mmc1.bootdev.part_1       /extlinux/extlinux.conf");
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS))
+		ut_assert_nextline(BLS_BFLOW);
 	ut_assert_nextline("No more bootdevs");
 	ut_assert_nextlinen("---");
-	ut_assert_nextline("(1 bootflow, 1 valid)");
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS))
+		ut_assert_nextline("(2 bootflows, 2 valid)");
+	else
+		ut_assert_nextline("(1 bootflow, 1 valid)");
 	ut_assert_console_end();
 
 	ut_assertok(run_command("bootflow list", 0));
@@ -77,16 +90,26 @@ static int bootflow_cmd(struct unit_test_state *uts)
 	ut_assert_nextline("Seq  Method       State   Uclass    Part  Name                      Filename");
 	ut_assert_nextlinen("---");
 	ut_assert_nextline("  0  extlinux     ready   mmc          1  mmc1.bootdev.part_1       /extlinux/extlinux.conf");
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS))
+		ut_assert_nextline(BLS_BFLOW);
 	ut_assert_nextlinen("---");
-	ut_assert_nextline("(1 bootflow, 1 valid)");
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS))
+		ut_assert_nextline("(2 bootflows, 2 valid)");
+	else
+		ut_assert_nextline("(1 bootflow, 1 valid)");
 	ut_assert_console_end();
 
 	ut_assertok(run_command("bootstd images", 0));
 	ut_assert_nextlinen("Seq");
 	ut_assert_nextlinen("---");
 	ut_assert_nextlinen("  0  mmc1.bootdev.part_1  extlinux_cfg");
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS))
+		ut_assert_nextlinen("  1  mmc1.bootdev.part_1  extlinux_cfg");
 	ut_assert_nextlinen("---");
-	ut_assert_nextline("(1 image)");
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS))
+		ut_assert_nextline("(2 images)");
+	else
+		ut_assert_nextline("(1 image)");
 	ut_assert_console_end();
 
 	return 0;
@@ -100,7 +123,10 @@ static int bootflow_cmd_label(struct unit_test_state *uts)
 
 	ut_assertok(run_command("bootflow scan -lH mmc1", 0));
 	ut_assert_nextline("Scanning for bootflows with label 'mmc1'");
-	ut_assert_skip_to_line("(1 bootflow, 1 valid)");
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS))
+		ut_assert_skip_to_line("(2 bootflows, 2 valid)");
+	else
+		ut_assert_skip_to_line("(1 bootflow, 1 valid)");
 	ut_assert_console_end();
 
 	ut_assertok(run_command("bootflow scan -lH 0", 0));
@@ -136,7 +162,10 @@ static int bootflow_cmd_label(struct unit_test_state *uts)
 		ut_assertok(run_command("bootflow scan -lH 7", 0));
 		ut_assert_nextline("Scanning for bootflows with label '7'");
 	}
-	ut_assert_skip_to_line("(1 bootflow, 1 valid)");
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS))
+		ut_assert_skip_to_line("(2 bootflows, 2 valid)");
+	else
+		ut_assert_skip_to_line("(1 bootflow, 1 valid)");
 
 	ut_assertok(run_command("bootflow scan -lH 0", 0));
 	ut_assert_nextline("Scanning for bootflows with label '0'");
@@ -160,10 +189,15 @@ static int bootflow_cmd_glob(struct unit_test_state *uts)
 	ut_assert_nextline("Scanning bootdev 'mmc2.bootdev':");
 	ut_assert_nextline("Scanning bootdev 'mmc1.bootdev':");
 	ut_assert_nextline("  0  extlinux     ready   mmc          1  mmc1.bootdev.part_1       /extlinux/extlinux.conf");
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS))
+		ut_assert_nextline(BLS_BFLOW);
 	ut_assert_nextline("Scanning bootdev 'mmc0.bootdev':");
 	ut_assert_nextline("No more bootdevs");
 	ut_assert_nextlinen("---");
-	ut_assert_nextline("(1 bootflow, 1 valid)");
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS))
+		ut_assert_nextline("(2 bootflows, 2 valid)");
+	else
+		ut_assert_nextline("(1 bootflow, 1 valid)");
 	ut_assert_console_end();
 
 	ut_assertok(run_command("bootflow list", 0));
@@ -171,8 +205,13 @@ static int bootflow_cmd_glob(struct unit_test_state *uts)
 	ut_assert_nextline("Seq  Method       State   Uclass    Part  Name                      Filename");
 	ut_assert_nextlinen("---");
 	ut_assert_nextline("  0  extlinux     ready   mmc          1  mmc1.bootdev.part_1       /extlinux/extlinux.conf");
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS))
+		ut_assert_nextline(BLS_BFLOW);
 	ut_assert_nextlinen("---");
-	ut_assert_nextline("(1 bootflow, 1 valid)");
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS))
+		ut_assert_nextline("(2 bootflows, 2 valid)");
+	else
+		ut_assert_nextline("(1 bootflow, 1 valid)");
 	ut_assert_console_end();
 
 	return 0;
@@ -193,24 +232,45 @@ static int bootflow_cmd_scan_e(struct unit_test_state *uts)
 	ut_assert_nextline("     ** No partition found, err=-93: Protocol not supported");
 	ut_assert_nextline("  1  efi          media   mmc          0  mmc2.bootdev.whole        ");
 	ut_assert_nextline("     ** No partition found, err=-93: Protocol not supported");
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS)) {
+		ut_assert_nextline("  2  bls          media   mmc          0  mmc2.bootdev.whole        ");
+		ut_assert_nextline("     ** No partition found, err=-93: Protocol not supported");
+	}
 
 	ut_assert_nextline("Scanning bootdev 'mmc1.bootdev':");
-	ut_assert_nextline("  2  extlinux     media   mmc          0  mmc1.bootdev.whole        ");
+	ut_assert_nextline("  %x  extlinux     media   mmc          0  mmc1.bootdev.whole        ",
+			   2 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
 	ut_assert_nextline("     ** No partition found, err=-2: No such file or directory");
-	ut_assert_nextline("  3  efi          media   mmc          0  mmc1.bootdev.whole        ");
+	ut_assert_nextline("  %x  efi          media   mmc          0  mmc1.bootdev.whole        ",
+			   3 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
 	ut_assert_nextline("     ** No partition found, err=-2: No such file or directory");
-	ut_assert_nextline("  4  extlinux     ready   mmc          1  mmc1.bootdev.part_1       /extlinux/extlinux.conf");
-	ut_assert_nextline(
-		"  5  efi          fs      mmc          1  mmc1.bootdev.part_1       /EFI/BOOT/%s",
-		efi_get_basename());
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS)) {
+		ut_assert_nextline("  %x  bls          media   mmc          0  mmc1.bootdev.whole        ",
+				   4 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
+		ut_assert_nextline("     ** No partition found, err=-2: No such file or directory");
+	}
+	ut_assert_nextline("  %x  extlinux     ready   mmc          1  mmc1.bootdev.part_1       /extlinux/extlinux.conf",
+			   4 + 2 * IS_ENABLED(CONFIG_BOOTMETH_BLS));
+	ut_assert_nextline("  %x  efi          fs      mmc          1  mmc1.bootdev.part_1       /EFI/BOOT/%s",
+			   5 + 2 * IS_ENABLED(CONFIG_BOOTMETH_BLS),
+			   efi_get_basename());
 
 	ut_assert_skip_to_line("Scanning bootdev 'mmc0.bootdev':");
 	ut_assert_skip_to_line(
-		" 3f  efi          media   mmc          0  mmc0.bootdev.whole        ");
+		" %x  efi          media   mmc          0  mmc0.bootdev.whole        ",
+		1 + 31 * (2 + IS_ENABLED(CONFIG_BOOTMETH_BLS)));
 	ut_assert_nextline("     ** No partition found, err=-93: Protocol not supported");
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS)) {
+		ut_assert_skip_to_line(
+			" %x  bls          media   mmc          0  mmc0.bootdev.whole        ",
+			2 + 31 * (2 + IS_ENABLED(CONFIG_BOOTMETH_BLS)));
+		ut_assert_nextline("     ** No partition found, err=-93: Protocol not supported");
+	}
 	ut_assert_nextline("No more bootdevs");
 	ut_assert_nextlinen("---");
-	ut_assert_nextline("(64 bootflows, 1 valid)");
+	ut_assert_nextline("(%d bootflows, %d valid)",
+			   32 * (2 + IS_ENABLED(CONFIG_BOOTMETH_BLS)),
+			   1 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
 	ut_assert_console_end();
 
 	ut_assertok(run_command("bootflow list", 0));
@@ -219,11 +279,17 @@ static int bootflow_cmd_scan_e(struct unit_test_state *uts)
 	ut_assert_nextlinen("---");
 	ut_assert_nextline("  0  extlinux     media   mmc          0  mmc2.bootdev.whole        ");
 	ut_assert_nextline("  1  efi          media   mmc          0  mmc2.bootdev.whole        ");
-	ut_assert_skip_to_line(
-		"  4  extlinux     ready   mmc          1  mmc1.bootdev.part_1       /extlinux/extlinux.conf");
-	ut_assert_skip_to_line(" 3f  efi          media   mmc          0  mmc0.bootdev.whole        ");
+	ut_assert_skip_to_line("  %x  extlinux     ready   mmc          1  mmc1.bootdev.part_1       /extlinux/extlinux.conf",
+			       4 + 2 * IS_ENABLED(CONFIG_BOOTMETH_BLS));
+	ut_assert_skip_to_line(" %x  efi          media   mmc          0  mmc0.bootdev.whole        ",
+			       1 + 31 * (2 + IS_ENABLED(CONFIG_BOOTMETH_BLS)));
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS))
+		ut_assert_nextline(" %x  bls          media   mmc          0  mmc0.bootdev.whole        ",
+			2 + 31 * (2 + IS_ENABLED(CONFIG_BOOTMETH_BLS)));
 	ut_assert_nextlinen("---");
-	ut_assert_nextline("(64 bootflows, 1 valid)");
+	ut_assert_nextline("(%d bootflows, %d valid)",
+			   32 * (2 + IS_ENABLED(CONFIG_BOOTMETH_BLS)),
+			   1 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
 	ut_assert_console_end();
 
 	return 0;
@@ -285,6 +351,13 @@ static int bootflow_scan_boot(struct unit_test_state *uts)
 	 */
 	ut_assert_skip_to_line("sandbox: continuing, as we cannot run Linux");
 	ut_assert_nextline("Boot failed (err=-14)");
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS)) {
+		ut_assert_nextline(
+			"** Booting bootflow 'mmc1.bootdev.part_1' with bls");
+		ut_assert_skip_to_line(
+			"sandbox: continuing, as we cannot run Linux");
+		ut_assert_nextline("Boot failed (err=-22)");
+	}
 	ut_assert_console_end();
 
 	return 0;
@@ -304,7 +377,7 @@ static int bootflow_iter(struct unit_test_state *uts)
 		    bootflow_scan_first(NULL, NULL, &iter, BOOTFLOWIF_ALL |
 					BOOTFLOWIF_SKIP_GLOBAL |
 					BOOTFLOWIF_ONLY_BOOTABLE, &bflow));
-	ut_asserteq(2, iter.num_methods);
+	ut_asserteq(2 + IS_ENABLED(CONFIG_BOOTMETH_BLS), iter.num_methods);
 	ut_asserteq(0, iter.cur_method);
 	ut_asserteq(0, iter.part);
 	ut_asserteq(0, iter.max_part);
@@ -325,7 +398,7 @@ static int bootflow_iter(struct unit_test_state *uts)
 	bootflow_free(&bflow);
 
 	ut_asserteq(-EPROTONOSUPPORT, bootflow_scan_next(&iter, &bflow));
-	ut_asserteq(2, iter.num_methods);
+	ut_asserteq(2 + IS_ENABLED(CONFIG_BOOTMETH_BLS), iter.num_methods);
 	ut_asserteq(1, iter.cur_method);
 	ut_asserteq(0, iter.part);
 	ut_asserteq(0, iter.max_part);
@@ -335,32 +408,58 @@ static int bootflow_iter(struct unit_test_state *uts)
 	ut_asserteq(BIT(0) | BIT(1), iter.methods_done);
 	bootflow_free(&bflow);
 
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS)) {
+		ut_asserteq(-EPROTONOSUPPORT, bootflow_scan_next(&iter, &bflow));
+		ut_asserteq(2 + IS_ENABLED(CONFIG_BOOTMETH_BLS), iter.num_methods);
+		ut_asserteq(2, iter.cur_method);
+		ut_asserteq(0, iter.part);
+		ut_asserteq(0, iter.max_part);
+		ut_asserteq_str("bls", iter.method->name);
+		ut_asserteq(0, bflow.err);
+		ut_asserteq(BOOTFLOWST_MEDIA, bflow.state);
+		ut_asserteq(BIT(0) | BIT(1) | BIT(2), iter.methods_done);
+		bootflow_free(&bflow);
+	}
+
 	/* The next device is mmc1.bootdev - at first we use the whole device */
 	ut_asserteq(-ENOENT, bootflow_scan_next(&iter, &bflow));
-	ut_asserteq(2, iter.num_methods);
+	ut_asserteq(2 + IS_ENABLED(CONFIG_BOOTMETH_BLS), iter.num_methods);
 	ut_asserteq(0, iter.cur_method);
 	ut_asserteq(0, iter.part);
 	ut_asserteq(0x1e, iter.max_part);
 	ut_asserteq_str("extlinux", iter.method->name);
 	ut_asserteq(0, bflow.err);
 	ut_asserteq(BOOTFLOWST_MEDIA, bflow.state);
-	ut_asserteq(BIT(0) | BIT(1), iter.methods_done);
+	ut_asserteq(BIT(0) | BIT(1) | (IS_ENABLED(CONFIG_BOOTMETH_BLS) ? BIT(2) : 0), iter.methods_done);
 	bootflow_free(&bflow);
 
 	ut_asserteq(-ENOENT, bootflow_scan_next(&iter, &bflow));
-	ut_asserteq(2, iter.num_methods);
+	ut_asserteq(2 + IS_ENABLED(CONFIG_BOOTMETH_BLS), iter.num_methods);
 	ut_asserteq(1, iter.cur_method);
 	ut_asserteq(0, iter.part);
 	ut_asserteq(0x1e, iter.max_part);
 	ut_asserteq_str("efi", iter.method->name);
 	ut_asserteq(0, bflow.err);
 	ut_asserteq(BOOTFLOWST_MEDIA, bflow.state);
-	ut_asserteq(BIT(0) | BIT(1), iter.methods_done);
+	ut_asserteq(BIT(0) | BIT(1) | (IS_ENABLED(CONFIG_BOOTMETH_BLS) ? BIT(2) : 0), iter.methods_done);
 	bootflow_free(&bflow);
+
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS)) {
+		ut_asserteq(-ENOENT, bootflow_scan_next(&iter, &bflow));
+		ut_asserteq(2 + IS_ENABLED(CONFIG_BOOTMETH_BLS), iter.num_methods);
+		ut_asserteq(2, iter.cur_method);
+		ut_asserteq(0, iter.part);
+		ut_asserteq(0x1e, iter.max_part);
+		ut_asserteq_str("bls", iter.method->name);
+		ut_asserteq(0, bflow.err);
+		ut_asserteq(BOOTFLOWST_MEDIA, bflow.state);
+		ut_asserteq(BIT(0) | BIT(1) | BIT(2), iter.methods_done);
+		bootflow_free(&bflow);
+	}
 
 	/* Then move to partition 1 where we find something */
 	ut_assertok(bootflow_scan_next(&iter, &bflow));
-	ut_asserteq(2, iter.num_methods);
+	ut_asserteq(2 + IS_ENABLED(CONFIG_BOOTMETH_BLS), iter.num_methods);
 	ut_asserteq(0, iter.cur_method);
 	ut_asserteq(1, iter.part);
 	ut_asserteq(0x1e, iter.max_part);
@@ -370,7 +469,7 @@ static int bootflow_iter(struct unit_test_state *uts)
 	bootflow_free(&bflow);
 
 	ut_asserteq(-ENOENT, bootflow_scan_next(&iter, &bflow));
-	ut_asserteq(2, iter.num_methods);
+	ut_asserteq(2 + IS_ENABLED(CONFIG_BOOTMETH_BLS), iter.num_methods);
 	ut_asserteq(1, iter.cur_method);
 	ut_asserteq(1, iter.part);
 	ut_asserteq(0x1e, iter.max_part);
@@ -379,16 +478,28 @@ static int bootflow_iter(struct unit_test_state *uts)
 	ut_asserteq(BOOTFLOWST_FS, bflow.state);
 	bootflow_free(&bflow);
 
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS)) {
+		ut_assertok(bootflow_scan_next(&iter, &bflow));
+		ut_asserteq(2 + IS_ENABLED(CONFIG_BOOTMETH_BLS), iter.num_methods);
+		ut_asserteq(2, iter.cur_method);
+		ut_asserteq(1, iter.part);
+		ut_asserteq(0x1e, iter.max_part);
+		ut_asserteq_str("bls", iter.method->name);
+		ut_asserteq(0, bflow.err);
+		ut_asserteq(BOOTFLOWST_READY, bflow.state);
+		bootflow_free(&bflow);
+	}
+
 	/* Then more to partition 2 which exists but is not bootable */
 	ut_asserteq(-EINVAL, bootflow_scan_next(&iter, &bflow));
-	ut_asserteq(2, iter.num_methods);
+	ut_asserteq(2 + IS_ENABLED(CONFIG_BOOTMETH_BLS), iter.num_methods);
 	ut_asserteq(0, iter.cur_method);
 	ut_asserteq(2, iter.part);
 	ut_asserteq(0x1e, iter.max_part);
 	ut_asserteq_str("extlinux", iter.method->name);
 	ut_asserteq(0, bflow.err);
 	ut_asserteq(BOOTFLOWST_MEDIA, bflow.state);
-	ut_asserteq(BIT(0) | BIT(1), iter.methods_done);
+	ut_asserteq(BIT(0) | BIT(1) | (IS_ENABLED(CONFIG_BOOTMETH_BLS) ? BIT(2) : 0), iter.methods_done);
 	bootflow_free(&bflow);
 
 	bootflow_iter_uninit(&iter);
@@ -413,12 +524,12 @@ static int bootflow_iter_glob(struct unit_test_state *uts)
 	ut_asserteq(-EINVAL,
 		    bootflow_scan_first(NULL, NULL, &iter, BOOTFLOWIF_ALL |
 					BOOTFLOWIF_SHOW, &bflow));
-	ut_asserteq(3, iter.num_methods);
+	ut_asserteq(3 + IS_ENABLED(CONFIG_BOOTMETH_BLS), iter.num_methods);
 	ut_assert(iter.doing_global);
 	ut_assert(iter.have_global);
-	ut_asserteq(2, iter.first_glob_method);
+	ut_asserteq(2 + IS_ENABLED(CONFIG_BOOTMETH_BLS), iter.first_glob_method);
 
-	ut_asserteq(2, iter.cur_method);
+	ut_asserteq(2 + IS_ENABLED(CONFIG_BOOTMETH_BLS), iter.cur_method);
 	ut_asserteq(0, iter.part);
 	ut_asserteq(0, iter.max_part);
 	ut_asserteq_str("firmware0", iter.method->name);
@@ -429,8 +540,8 @@ static int bootflow_iter_glob(struct unit_test_state *uts)
 	ut_asserteq(-EPROTONOSUPPORT, bootflow_scan_next(&iter, &bflow));
 
 	/* at this point the global bootmeths are stranded above num_methods */
-	ut_asserteq(3, iter.num_methods);
-	ut_asserteq(2, iter.first_glob_method);
+	ut_asserteq(3 + IS_ENABLED(CONFIG_BOOTMETH_BLS), iter.num_methods);
+	ut_asserteq(2 + IS_ENABLED(CONFIG_BOOTMETH_BLS), iter.first_glob_method);
 	ut_assert(!iter.doing_global);
 	ut_assert(iter.have_global);
 
@@ -461,15 +572,57 @@ static int bootflow_system(struct unit_test_state *uts)
 	bootstd_clear_glob();
 	ut_assertok(run_command("bootflow scan -lH", 0));
 	ut_assert_skip_to_line(
-		"  1  efi_mgr      ready   (none)       0  <NULL>                    ");
+		"  %x  efi_mgr      ready   (none)       0  <NULL>                    ",
+		1 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
 	ut_assert_skip_to_line("No more bootdevs");
-	ut_assert_skip_to_line("(2 bootflows, 2 valid)");
+	ut_assert_skip_to_line("(%d bootflows, %d valid)",
+			       2 + IS_ENABLED(CONFIG_BOOTMETH_BLS),
+			       2 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
 	ut_assert_console_end();
 
 	return 0;
 }
 BOOTSTD_TEST(bootflow_system, UTF_DM | UTF_SCAN_PDATA | UTF_SCAN_FDT |
 	     UTF_CONSOLE);
+
+/* Check that a failed 'efi_mgr' boot reports the boot manager's error */
+static int bootflow_efi_mgr_err(struct unit_test_state *uts)
+{
+	struct udevice *bootstd, *dev;
+	struct bootflow *bflow;
+	efi_status_t status;
+	int ret;
+
+	if (!IS_ENABLED(CONFIG_EFI_BOOTMGR))
+		return -EAGAIN;
+	ut_assertok(uclass_first_device_err(UCLASS_BOOTSTD, &bootstd));
+	ut_assertok(device_bind(bootstd, DM_DRIVER_GET(bootmeth_3efi_mgr),
+				"efi_mgr", 0, ofnode_null(), &dev));
+	ut_assertok(device_probe(dev));
+	sandbox_set_fake_efi_mgr_dev(dev, true);
+
+	bootstd_clear_glob();
+	ut_assertok(run_command("bootflow scan -H", 0));
+
+	/* Remove any BootOrder so that the boot manager has nothing to load */
+	ut_asserteq(EFI_SUCCESS, efi_init_obj_list());
+	status = efi_set_variable_int(u"BootOrder", &efi_global_variable_guid,
+				      0, 0, NULL, false);
+	ut_assert(status == EFI_SUCCESS || status == EFI_NOT_FOUND);
+
+	for (ret = bootflow_first_glob(&bflow); !ret;
+	     ret = bootflow_next_glob(&bflow)) {
+		if (!strcmp("efi_mgr", bflow->method->name))
+			break;
+	}
+	ut_assertok(ret);
+
+	/* The boot manager finds no boot option; its error must not be lost */
+	ut_asserteq(-ENOENT, bootflow_boot(bflow));
+
+	return 0;
+}
+BOOTSTD_TEST(bootflow_efi_mgr_err, UTF_DM | UTF_SCAN_PDATA | UTF_SCAN_FDT);
 #endif
 
 /* Check disabling a bootmethod if it requests it */
@@ -496,10 +649,10 @@ static int bootflow_iter_disable(struct unit_test_state *uts)
 	ut_assertok(bootflow_scan_first(NULL, NULL, &iter, 0, &bflow));
 
 	/* at this point the global bootmeths are stranded above num_methods */
-	ut_asserteq(4, iter.num_methods);
+	ut_asserteq(4 + IS_ENABLED(CONFIG_BOOTMETH_BLS), iter.num_methods);
 	ut_assert(!iter.doing_global);
 	ut_assert(iter.have_global);
-	ut_asserteq(3, iter.first_glob_method);
+	ut_asserteq(3 + IS_ENABLED(CONFIG_BOOTMETH_BLS), iter.first_glob_method);
 	ut_asserteq_str("sandbox", iter.method->name);
 	ut_assertok(inject_response(uts));
 	ut_asserteq(-ENOTSUPP, bootflow_run_boot(&iter, &bflow));
@@ -508,13 +661,13 @@ static int bootflow_iter_disable(struct unit_test_state *uts)
 	ut_assert_console_end();
 
 	/* Check that the sandbox bootmeth has been removed */
-	ut_asserteq(3, iter.num_methods);
+	ut_asserteq(3 + IS_ENABLED(CONFIG_BOOTMETH_BLS), iter.num_methods);
 
 	for (i = 0; i < iter.num_methods; i++)
 		ut_assert(strcmp("sandbox", iter.method_order[i]->name));
 
 	/* the first global bootmeth is now down one place in the list */
-	ut_asserteq(2, iter.first_glob_method);
+	ut_asserteq(2 + IS_ENABLED(CONFIG_BOOTMETH_BLS), iter.first_glob_method);
 
 	return 0;
 }
@@ -736,7 +889,10 @@ static int bootflow_cmd_menu(struct unit_test_state *uts)
 	ut_asserteq(2, console_in_puts(prev));
 
 	ut_assertok(run_command("bootflow menu", 0));
-	ut_assert_nextline("Selected: Armbian");
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS))
+		ut_assert_nextline("Selected: Fedora-Workstation-armhfp-31-1.9 (5.3.7-301.fc31.armv7hl)");
+	else
+		ut_assert_nextline("Selected: Armbian");
 	ut_assertnonnull(std->cur_bootflow);
 	ut_assert_console_end();
 
@@ -759,18 +915,27 @@ static int bootflow_scan_menu(struct unit_test_state *uts)
 {
 	struct bootstd_priv *std;
 	const char **old_order, **new_order;
-	char prev[3];
+	char prev[4];
 
 	/* get access to the current bootflow */
 	ut_assertok(bootstd_get_priv(&std));
 
 	ut_assertok(prep_mmc_bootdev(uts, "mmc4", false, &old_order));
 
-	/* Add keypresses to move to and select the second one in the list */
-	prev[0] = CTL_CH('n');
-	prev[1] = '\r';
-	prev[2] = '\0';
-	ut_asserteq(2, console_in_puts(prev));
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS)) {
+		/* Add keypresses to move to and select the third one in the list */
+		prev[0] = CTL_CH('n');
+		prev[1] = CTL_CH('n');
+		prev[2] = '\r';
+		prev[3] = '\0';
+		ut_asserteq(3, console_in_puts(prev));
+	} else {
+		/* Add keypresses to move to and select the second one in the list */
+		prev[0] = CTL_CH('n');
+		prev[1] = '\r';
+		prev[2] = '\0';
+		ut_asserteq(2, console_in_puts(prev));
+	}
 
 	ut_assertok(run_command("bootflow scan -lm", 0));
 	new_order = std->bootdev_order;
@@ -778,7 +943,9 @@ static int bootflow_scan_menu(struct unit_test_state *uts)
 
 	ut_assert_skip_to_line("No more bootdevs");
 	ut_assert_nextlinen("--");
-	ut_assert_nextline("(2 bootflows, 2 valid)");
+	ut_assert_nextline("(%d bootflows, %d valid)",
+			   2 + IS_ENABLED(CONFIG_BOOTMETH_BLS),
+			   2 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
 
 	ut_assert_nextline("Selected: Armbian");
 	ut_assertnonnull(std->cur_bootflow);
@@ -794,7 +961,9 @@ static int bootflow_scan_menu(struct unit_test_state *uts)
 	std->bootdev_order = old_order;
 
 	ut_assertnull(std->cur_bootflow);
-	ut_assert_skip_to_line("(2 bootflows, 2 valid)");
+	ut_assert_skip_to_line("(%d bootflows, %d valid)",
+			       2 + IS_ENABLED(CONFIG_BOOTMETH_BLS),
+			       2 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
 	ut_assert_nextline("Nothing chosen");
 	ut_assert_console_end();
 
@@ -807,23 +976,34 @@ static int bootflow_scan_menu_boot(struct unit_test_state *uts)
 {
 	struct bootstd_priv *std;
 	const char **old_order;
-	char prev[3];
+	char prev[4];
 
 	/* get access to the current bootflow */
 	ut_assertok(bootstd_get_priv(&std));
 
 	ut_assertok(prep_mmc_bootdev(uts, "mmc4", false, &old_order));
 
-	/* Add keypresses to move to and select the second one in the list */
-	prev[0] = CTL_CH('n');
-	prev[1] = '\r';
-	prev[2] = '\0';
-	ut_asserteq(2, console_in_puts(prev));
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS)) {
+		/* Add keypresses to move to and select the third one in the list */
+		prev[0] = CTL_CH('n');
+		prev[1] = CTL_CH('n');
+		prev[2] = '\r';
+		prev[3] = '\0';
+		ut_asserteq(3, console_in_puts(prev));
+	} else {
+		/* Add keypresses to move to and select the second one in the list */
+		prev[0] = CTL_CH('n');
+		prev[1] = '\r';
+		prev[2] = '\0';
+		ut_asserteq(2, console_in_puts(prev));
+	}
 
 	ut_assertok(run_command("bootflow scan -lmb", 0));
 	std->bootdev_order = old_order;
 
-	ut_assert_skip_to_line("(2 bootflows, 2 valid)");
+	ut_assert_skip_to_line("(%d bootflows, %d valid)",
+			       2 + IS_ENABLED(CONFIG_BOOTMETH_BLS),
+			       2 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
 
 	ut_assert_nextline("Selected: Armbian");
 
@@ -860,7 +1040,10 @@ static int bootflow_cmd_hunt_single(struct unit_test_state *uts)
 
 	ut_assertok(run_command("bootflow scan -l mmc1", 0));
 	ut_assert_nextline("Scanning for bootflows with label 'mmc1'");
-	ut_assert_skip_to_line("(1 bootflow, 1 valid)");
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS))
+		ut_assert_skip_to_line("(2 bootflows, 2 valid)");
+	else
+		ut_assert_skip_to_line("(1 bootflow, 1 valid)");
 	ut_assert_console_end();
 
 	/* check that the hunter was used */
@@ -897,8 +1080,13 @@ static int bootflow_cmd_hunt_label(struct unit_test_state *uts)
 	ut_assert_nextline("Scanning bootdev 'mmc1.bootdev':");
 	ut_assert_nextline(
 		"  0  extlinux     ready   mmc          1  mmc1.bootdev.part_1       /extlinux/extlinux.conf");
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS))
+		ut_assert_nextline(BLS_BFLOW);
 	ut_assert_nextline("Scanning bootdev 'mmc0.bootdev':");
-	ut_assert_skip_to_line("(1 bootflow, 1 valid)");
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS))
+		ut_assert_skip_to_line("(2 bootflows, 2 valid)");
+	else
+		ut_assert_skip_to_line("(1 bootflow, 1 valid)");
 	ut_assert_console_end();
 
 	return 0;
@@ -1255,6 +1443,12 @@ BOOTSTD_TEST(bootflow_cmdline_special, 0);
 /* Test ChromiumOS bootmeth */
 static int bootflow_cros(struct unit_test_state *uts)
 {
+	/*
+	 * mmc5 has valid kernels in partitions 2 and 4 and corrupt kernel
+	 * metadata in partitions 6, 13, 14 and 15 (oversized keyblock,
+	 * undersized body offset, wrapped body offset, undersized keyblock),
+	 * none of which may produce a bootflow
+	 */
 	ut_assertok(scan_mmc_bootdev(uts, "mmc5", true));
 	ut_assertok(run_command("bootflow list", 0));
 
@@ -1262,23 +1456,37 @@ static int bootflow_cros(struct unit_test_state *uts)
 	ut_assert_nextlinen("Seq");
 	ut_assert_nextlinen("---");
 	ut_assert_nextlinen("  0  extlinux");
-	ut_assert_nextlinen("  1  cros         ready   mmc          2  mmc5.bootdev.part_2       ");
-	ut_assert_nextlinen("  2  cros         ready   mmc          4  mmc5.bootdev.part_4       ");
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS))
+		ut_assert_nextlinen(BLS_BFLOW);
+	ut_assert_nextlinen("  %x  cros         ready   mmc          2  mmc5.bootdev.part_2       ",
+			    1 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
+	ut_assert_nextlinen("  %x  cros         ready   mmc          4  mmc5.bootdev.part_4       ",
+			    2 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
 	ut_assert_nextlinen("---");
-	ut_assert_skip_to_line("(3 bootflows, 3 valid)");
+	ut_assert_skip_to_line("(%d bootflows, %d valid)",
+			       3 + IS_ENABLED(CONFIG_BOOTMETH_BLS),
+			       3 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
 
 	ut_assertok(run_command("bootstd images", 0));
 	ut_assert_nextlinen("Seq");
 	ut_assert_nextlinen("---");
 	ut_assert_nextlinen("  0  mmc1.bootdev.part_1  extlinux_cfg");
-	ut_assert_nextlinen("  1  mmc5.bootdev.part_2  x86_setup");
-	ut_assert_nextlinen("  1  mmc5.bootdev.part_2  cmdline");
-	ut_assert_nextlinen("  1  mmc5.bootdev.part_2  kernel                 -      4000  kernel");
-	ut_assert_nextlinen("  2  mmc5.bootdev.part_4  x86_setup");
-	ut_assert_nextlinen("  2  mmc5.bootdev.part_4  cmdline");
-	ut_assert_nextlinen("  2  mmc5.bootdev.part_4  kernel                 -      4000  kernel");
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS))
+		ut_assert_nextlinen("  1  mmc1.bootdev.part_1  extlinux_cfg");
+	ut_assert_nextlinen("  %x  mmc5.bootdev.part_2  x86_setup",
+			    1 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
+	ut_assert_nextlinen("  %x  mmc5.bootdev.part_2  cmdline",
+			    1 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
+	ut_assert_nextlinen("  %x  mmc5.bootdev.part_2  kernel                 -      4000  kernel",
+			    1 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
+	ut_assert_nextlinen("  %x  mmc5.bootdev.part_4  x86_setup",
+			    2 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
+	ut_assert_nextlinen("  %x  mmc5.bootdev.part_4  cmdline",
+			    2 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
+	ut_assert_nextlinen("  %x  mmc5.bootdev.part_4  kernel                 -      4000  kernel",
+			    2 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
 	ut_assert_nextlinen("---");
-	ut_assert_nextline("(7 images)");
+	ut_assert_nextline("(%d images)", 7 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
 
 	ut_assert_console_end();
 
@@ -1299,9 +1507,14 @@ static int bootflow_android_image_v4(struct unit_test_state *uts)
 	ut_assert_nextlinen("Seq");
 	ut_assert_nextlinen("---");
 	ut_assert_nextlinen("  0  extlinux");
-	ut_assert_nextlinen("  1  android      ready   mmc          0  mmc7.bootdev.whole        ");
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS))
+		ut_assert_nextlinen(BLS_BFLOW);
+	ut_assert_nextlinen("  %d  android      ready   mmc          0  mmc7.bootdev.whole        ",
+			    1 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
 	ut_assert_nextlinen("---");
-	ut_assert_skip_to_line("(2 bootflows, 2 valid)");
+	ut_assert_skip_to_line("(%d bootflows, %d valid)",
+			       2 + IS_ENABLED(CONFIG_BOOTMETH_BLS),
+			       2 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
 
 	ut_assert_console_end();
 
@@ -1322,9 +1535,14 @@ static int bootflow_android_image_v2(struct unit_test_state *uts)
 	ut_assert_nextlinen("Seq");
 	ut_assert_nextlinen("---");
 	ut_assert_nextlinen("  0  extlinux");
-	ut_assert_nextlinen("  1  android      ready   mmc          0  mmc8.bootdev.whole        ");
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS))
+		ut_assert_nextlinen(BLS_BFLOW);
+	ut_assert_nextlinen("  %d  android      ready   mmc          0  mmc8.bootdev.whole        ",
+			    1 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
 	ut_assert_nextlinen("---");
-	ut_assert_skip_to_line("(2 bootflows, 2 valid)");
+	ut_assert_skip_to_line("(%d bootflows, %d valid)",
+			       2 + IS_ENABLED(CONFIG_BOOTMETH_BLS),
+			       2 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
 
 	ut_assert_console_end();
 
@@ -1363,13 +1581,20 @@ static int bootflow_efi(struct unit_test_state *uts)
 	ut_assert_nextlinen("Seq");
 	ut_assert_nextlinen("---");
 	ut_assert_nextlinen("  0  extlinux");
-	ut_assert_nextlinen(
-		"  1  efi          ready   usb_mass_    1  usb_mass_storage.lun0.boo /EFI/BOOT/BOOTSBOX.EFI");
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS))
+		ut_assert_nextlinen(BLS_BFLOW);
+	ut_assert_nextlinen("  %x  efi          ready   usb_mass_    1  usb_mass_storage.lun0.boo /EFI/BOOT/BOOTSBOX.EFI",
+			    1 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
 	ut_assert_nextlinen("---");
-	ut_assert_skip_to_line("(2 bootflows, 2 valid)");
+	ut_assert_skip_to_line("(%d bootflows, %d valid)",
+			       2 + IS_ENABLED(CONFIG_BOOTMETH_BLS),
+			       2 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
 	ut_assert_console_end();
 
-	ut_assertok(run_command("bootflow select 1", 0));
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS))
+		ut_assertok(run_command("bootflow select 2", 0));
+	else
+		ut_assertok(run_command("bootflow select 1", 0));
 	ut_assert_console_end();
 
 	systab.fw_vendor = test_vendor;
@@ -1395,21 +1620,36 @@ static int bootflow_efi(struct unit_test_state *uts)
 }
 BOOTSTD_TEST(bootflow_efi, UTF_CONSOLE);
 
-/* Test RAUC bootmeth */
-static int bootflow_rauc(struct unit_test_state *uts)
+/**
+ * bootflow_rauc_run() - Run RAUC bootmeth checks on an mmc bootdev
+ *
+ * This binds @mmc_dev and the RAUC bootmeth and makes them the only bootdev
+ * and bootmeth used, then runs @check. The bootdev order is restored even if
+ * @check fails, since bootstd frees it when it is removed.
+ *
+ * The options of the bootmeth are reset to their defaults, so that the tests
+ * do not depend on the Kconfig values. @check can change them.
+ *
+ * @uts: Unit test state
+ * @mmc_dev: MMC device to use, e.g. "mmc10"
+ * @check: Checks to run with the RAUC bootmeth
+ * Returns 0 on success, -ve on failure
+ */
+static int bootflow_rauc_run(struct unit_test_state *uts, const char *mmc_dev,
+			     int (*check)(struct unit_test_state *uts,
+					  struct distro_rauc_plat *rplat))
 {
-	const char *mmc_dev = "mmc10";
+	static const char *order[] = {NULL, NULL};
+	struct distro_rauc_plat *rplat;
 	struct bootstd_priv *std;
 	struct udevice *bootstd;
-	static const char *order[] = {NULL, NULL};
+	struct udevice *dev;
 	const char **old_order;
 	ofnode root;
 	ofnode node;
+	int ret;
 
 	order[0] = mmc_dev;
-
-	if (!CONFIG_IS_ENABLED(BOOTMETH_RAUC))
-		return -EAGAIN;
 
 	/* Enable the requested mmc node since we need a different bootflow */
 	root = oftree_root(oftree_default());
@@ -1420,14 +1660,26 @@ static int bootflow_rauc(struct unit_test_state *uts)
 	/* Enable the rauc bootmeth */
 	ut_assertok(uclass_first_device_err(UCLASS_BOOTSTD, &bootstd));
 	ut_assertok(device_bind(bootstd, DM_DRIVER_REF(bootmeth_rauc),
-				"rauc", 0, ofnode_null(), NULL));
+				"rauc", 0, ofnode_null(), &dev));
+	ut_assertok(bootmeth_set_order("rauc"));
+	rplat = dev_get_plat(dev);
+	rplat->partitions = "1,2 3,4";
+	rplat->bootcmd = "";
 
-	/* Change the device and bootmeth order */
+	/* Change the device order, and restore it also if a check fails */
 	std = dev_get_priv(bootstd);
 	old_order = std->bootdev_order;
 	std->bootdev_order = order;
+	ret = check(uts, rplat);
+	std->bootdev_order = old_order;
 
-	ut_assertok(bootmeth_set_order("rauc"));
+	return ret;
+}
+
+static int bootflow_rauc_check(struct unit_test_state *uts,
+			       struct distro_rauc_plat *rplat)
+{
+	ulong mem_start;
 
 	/* Run scan and list */
 	ut_assertok(run_command("bootflow scan", 0));
@@ -1444,12 +1696,384 @@ static int bootflow_rauc(struct unit_test_state *uts)
 
 	ut_assert_console_end();
 
+	/*
+	 * Scan with a BOOT_ORDER naming a slot that has no configured
+	 * partitions. get_slot() must not crash on the NULL array terminator;
+	 * the bootflow just becomes invalid.
+	 */
+	ut_assertok(env_set("BOOT_ORDER", "A B rescue"));
+	ut_assertok(run_command("bootflow scan", 0));
+	ut_assert_nextline("No bootflows found; try again with -l");
+	ut_assert_console_end();
+
+	ut_assertok(run_command("bootflow list", 0));
+	ut_assert_skip_to_line("(0 bootflows, 0 valid)");
+	ut_assert_console_end();
+
+	/* Repeating the failed scan must not leak memory */
+	mem_start = ut_check_delta(0);
+	ut_assertok(run_command("bootflow scan", 0));
+	ut_assert_nextline("No bootflows found; try again with -l");
+	ut_assert_console_end();
+	ut_asserteq(0, ut_check_delta(mem_start));
+
+	/*
+	 * A failed scan with -a stores the failed bootflows; the next scan
+	 * removes them, freeing bootmeth_priv. This used to double free the
+	 * RAUC private data.
+	 */
+	ut_assertok(run_command("bootflow scan -a", 0));
+	ut_assert_nextline("No bootflows found; try again with -l");
+	ut_assert_console_end();
+
+	ut_assertok(run_command("bootflow scan", 0));
+	ut_assert_nextline("No bootflows found; try again with -l");
+	ut_assert_console_end();
+
+	ut_assertok(env_set("BOOT_ORDER", "A B"));
+
+	return 0;
+}
+
+/* Test RAUC bootmeth */
+static int bootflow_rauc(struct unit_test_state *uts)
+{
+	if (!CONFIG_IS_ENABLED(BOOTMETH_RAUC))
+		return -EAGAIN;
+
+	return bootflow_rauc_run(uts, "mmc10", bootflow_rauc_check);
+}
+BOOTSTD_TEST(bootflow_rauc, UTF_CONSOLE | UTF_DM | UTF_SCAN_FDT);
+
+/**
+ * bootflow_rauc_run_env_fat() - Run RAUC checks with the environment on FAT
+ *
+ * Booting a RAUC bootflow saves the environment, so this selects the FAT
+ * environment, which is on the first partition of mmc10, while running @check
+ * on mmc10.
+ *
+ * @uts: Unit test state
+ * @check: Checks to run with the RAUC bootmeth
+ * Returns 0 on success, -EAGAIN if not supported, other -ve on failure
+ */
+static int bootflow_rauc_run_env_fat(struct unit_test_state *uts,
+				     int (*check)(struct unit_test_state *uts,
+						  struct distro_rauc_plat *rplat))
+{
+	int ret;
+
+	if (!CONFIG_IS_ENABLED(BOOTMETH_RAUC) ||
+	    !IS_ENABLED(CONFIG_ENV_IS_IN_FAT) ||
+	    !IS_ENABLED(CONFIG_CMD_NVEDIT_SELECT))
+		return -EAGAIN;
+
+	ut_assertok(run_command("env select FAT", 0));
+	ut_assert_nextline("Select Environment on FAT: OK");
+
+	ret = bootflow_rauc_run(uts, "mmc10", check);
+	run_command("env select nowhere", 0);
+	if (ret)
+		return ret;
+	ut_assert_nextline("Select Environment on nowhere: OK");
+	ut_assert_console_end();
+
+	return 0;
+}
+
+/* Boot the selected RAUC bootflow, which saves the environment first */
+static int bootflow_rauc_boot(struct unit_test_state *uts)
+{
+	ut_asserteq(1, run_command("bootflow boot", 0));
+	ut_assert_nextline("** Booting bootflow 'mmc10.bootdev.whole' with rauc");
+	ut_assert_nextline("Saving Environment to FAT... OK");
+
+	return 0;
+}
+
+static int bootflow_rauc_boot_twice_check(struct unit_test_state *uts,
+					  struct distro_rauc_plat *rplat)
+{
+	/* Start with the default tries, also when running a second time */
+	ut_assertok(env_set("BOOT_A_LEFT", NULL));
+	ut_assertok(env_set("BOOT_B_LEFT", NULL));
+
+	/* Let the boot script fail, so that the bootflow can be booted again */
+	ut_assertok(env_set("rauc_test_script", "false"));
+
+	ut_assertok(run_command("bootflow scan", 0));
+	ut_assertok(run_command("bootflow select 0", 0));
+	ut_assertok(bootflow_rauc_boot(uts));
+	ut_assert_skip_to_line("Boot failed (err=1)");
+	ut_assert_console_end();
+	ut_asserteq_str("2", env_get("BOOT_A_LEFT"));
+
+	/* The second attempt loads the boot script again, but only once */
+	ut_assertok(bootflow_rauc_boot(uts));
+	ut_assert_skip_to_line("Boot failed (err=1)");
+	ut_assert_console_end();
+	ut_asserteq_str("1", env_get("BOOT_A_LEFT"));
+
+	ut_assertok(run_command("bootstd images", 0));
+	ut_assert_skip_to_line("(1 image)");
+	ut_assert_console_end();
+
+	ut_assertok(env_set("BOOT_A_LEFT", NULL));
+	ut_assertok(env_set("BOOT_B_LEFT", NULL));
+	ut_assertok(env_set("rauc_test_script", NULL));
+
+	return 0;
+}
+
+/* Test booting the same RAUC bootflow twice after a failed boot */
+static int bootflow_rauc_boot_twice(struct unit_test_state *uts)
+{
+	return bootflow_rauc_run_env_fat(uts, bootflow_rauc_boot_twice_check);
+}
+BOOTSTD_TEST(bootflow_rauc_boot_twice, UTF_CONSOLE | UTF_DM | UTF_SCAN_FDT);
+
+/* Remove the RAUC variables, which are set when a device is found */
+static int bootflow_rauc_clear_env(struct unit_test_state *uts)
+{
+	ut_assertok(env_set("BOOT_ORDER", NULL));
+	ut_assertok(env_set("BOOT_A_LEFT", NULL));
+	ut_assertok(env_set("BOOT_B_LEFT", NULL));
+
+	return 0;
+}
+
+/* Check that scanning finds no bootflow and leaves the environment alone */
+static int bootflow_rauc_scan_none(struct unit_test_state *uts)
+{
+	ut_assertok(bootflow_rauc_clear_env(uts));
+	ut_assertok(run_command("bootflow scan", 0));
+	ut_assert_nextline("No bootflows found; try again with -l");
+	ut_assert_console_end();
+	ut_assertnull(env_get("BOOT_ORDER"));
+	ut_assertnull(env_get("BOOT_A_LEFT"));
+	ut_assertnull(env_get("BOOT_B_LEFT"));
+
+	return 0;
+}
+
+static int bootflow_rauc_part_names_check(struct unit_test_state *uts,
+					  struct distro_rauc_plat *rplat)
+{
+	/* The partitions of all slots are found by their names */
+	rplat->partitions = "boot_a,root_a boot_b,root_b";
+	ut_assertok(bootflow_rauc_clear_env(uts));
+	ut_assertok(run_command("bootflow scan", 0));
+	ut_assert_console_end();
+	ut_asserteq_str("A B", env_get("BOOT_ORDER"));
+
+	ut_assertok(run_command("bootflow list", 0));
+	ut_assert_nextlinen("Showing all");
+	ut_assert_nextlinen("Seq");
+	ut_assert_nextlinen("---");
+	ut_assert_nextlinen("  0  rauc         ready   mmc          0  mmc13.bootdev.whole      ");
+	ut_assert_nextlinen("---");
+	ut_assert_skip_to_line("(1 bootflow, 1 valid)");
+	ut_assert_console_end();
+
+	/* The partitions of slot B are missing */
+	rplat->partitions = "boot_a,root_a boot_c,root_c";
+	ut_assertok(bootflow_rauc_scan_none(uts));
+
+	/* The partitions of no slot are found */
+	rplat->partitions = "boot,rootfs boot2,rootfs2";
+	ut_assertok(bootflow_rauc_scan_none(uts));
+
+	return 0;
+}
+
+/* Test finding the RAUC partitions by their names */
+static int bootflow_rauc_part_names(struct unit_test_state *uts)
+{
+	if (!CONFIG_IS_ENABLED(BOOTMETH_RAUC))
+		return -EAGAIN;
+
+	return bootflow_rauc_run(uts, "mmc13", bootflow_rauc_part_names_check);
+}
+BOOTSTD_TEST(bootflow_rauc_part_names, UTF_CONSOLE | UTF_DM | UTF_SCAN_FDT);
+
+static int bootflow_rauc_part_names_mbr_check(struct unit_test_state *uts,
+					      struct distro_rauc_plat *rplat)
+{
+	/* The partitions are found by their numbers */
+	ut_assertok(bootflow_rauc_clear_env(uts));
+	ut_assertok(run_command("bootflow scan", 0));
+	ut_assert_console_end();
+
+	ut_assertok(run_command("bootflow list", 0));
+	ut_assert_skip_to_line("(1 bootflow, 1 valid)");
+	ut_assert_console_end();
+
+	/* MBR has no partition names */
+	rplat->partitions = "boot_a,root_a boot_b,root_b";
+	ut_assertok(bootflow_rauc_scan_none(uts));
+
+	return 0;
+}
+
+/* Test that the RAUC bootmeth rejects MBR devices if names are given */
+static int bootflow_rauc_part_names_mbr(struct unit_test_state *uts)
+{
+	if (!CONFIG_IS_ENABLED(BOOTMETH_RAUC))
+		return -EAGAIN;
+
+	return bootflow_rauc_run(uts, "mmc10",
+				 bootflow_rauc_part_names_mbr_check);
+}
+BOOTSTD_TEST(bootflow_rauc_part_names_mbr, UTF_CONSOLE | UTF_DM | UTF_SCAN_FDT);
+
+/* Scan and boot the RAUC bootflow, as a successful boot command frees it */
+static int bootflow_rauc_scan_boot(struct unit_test_state *uts)
+{
+	ut_assertok(run_command("bootflow scan", 0));
+	ut_assertok(run_command("bootflow select 0", 0));
+
+	return bootflow_rauc_boot(uts);
+}
+
+static int bootflow_rauc_bootcmd_check(struct unit_test_state *uts,
+				       struct distro_rauc_plat *rplat)
+{
+	/* Start with the default tries, also when running a second time */
+	ut_assertok(env_set("BOOT_A_LEFT", NULL));
+	ut_assertok(env_set("BOOT_B_LEFT", NULL));
+	ut_assertok(env_set("rauc_test_boot",
+			    "echo rauc boot: ${raucargs} ${distro_bootpart} ${distro_rootpart}"));
+	rplat->bootcmd = "run rauc_test_boot";
+
+	/* The command returns instead of booting, so the boot fails */
+	ut_assertok(bootflow_rauc_scan_boot(uts));
+	ut_assert_skip_to_line("rauc boot: rauc.slot=A 1 2");
+	ut_assert_nextline("Boot failed (err=-14)");
+	ut_assert_console_end();
+	ut_asserteq_str("2", env_get("BOOT_A_LEFT"));
+
+	/* The boot script is not loaded */
+	ut_assertok(run_command("bootstd images", 0));
+	ut_assert_skip_to_line("(0 images)");
+	ut_assert_console_end();
+
+	/* Slot B is booted once slot A has no tries left */
+	ut_assertok(env_set("BOOT_A_LEFT", "0"));
+	ut_assertok(bootflow_rauc_scan_boot(uts));
+	ut_assert_skip_to_line("rauc boot: rauc.slot=B 3 4");
+	ut_assert_nextline("Boot failed (err=-14)");
+	ut_assert_console_end();
+	ut_asserteq_str("2", env_get("BOOT_B_LEFT"));
+
+	/* A failing command uses up a try as well */
+	ut_assertok(env_set("rauc_test_boot", "false"));
+	ut_assertok(bootflow_rauc_scan_boot(uts));
+	ut_assert_skip_to_line("Boot failed (err=1)");
+	ut_assert_console_end();
+	ut_asserteq_str("1", env_get("BOOT_B_LEFT"));
+
+	ut_assertok(env_set("BOOT_A_LEFT", NULL));
+	ut_assertok(env_set("BOOT_B_LEFT", NULL));
+	ut_assertok(env_set("rauc_test_boot", NULL));
+
+	return 0;
+}
+
+/* Test booting a slot with the built-in boot command of the RAUC bootmeth */
+static int bootflow_rauc_bootcmd(struct unit_test_state *uts)
+{
+	return bootflow_rauc_run_env_fat(uts, bootflow_rauc_bootcmd_check);
+}
+BOOTSTD_TEST(bootflow_rauc_bootcmd, UTF_CONSOLE | UTF_DM | UTF_SCAN_FDT);
+
+/*
+ * Test the BLS bootmeth against entries that live below a '/boot/' prefix,
+ * so that they are only found via the second bootstd prefix. The Fedora
+ * image used by the other tests covers the unprefixed layout.
+ */
+static int bootflow_bls_prefix(struct unit_test_state *uts)
+{
+	static const char *order[] = {NULL, NULL};
+	const char *mmc_dev = "mmc11";
+	struct bootstd_priv *std;
+	struct udevice *bootstd;
+	const char **old_order;
+	ofnode root;
+	ofnode node;
+
+	if (!CONFIG_IS_ENABLED(BOOTMETH_BLS))
+		return -EAGAIN;
+
+	order[0] = mmc_dev;
+
+	/* Enable the requested mmc node since we need a different bootflow */
+	root = oftree_root(oftree_default());
+	node = ofnode_find_subnode(root, mmc_dev);
+	ut_assert(ofnode_valid(node));
+	ut_assertok(lists_bind_fdt(gd->dm_root, node, NULL, NULL, false));
+
+	/* Change the device and bootmeth order */
+	ut_assertok(uclass_first_device_err(UCLASS_BOOTSTD, &bootstd));
+	std = dev_get_priv(bootstd);
+	old_order = std->bootdev_order;
+	std->bootdev_order = order;
+
+	ut_assertok(bootmeth_set_order("bls"));
+
+	ut_assertok(run_command("bootflow scan", 0));
+	ut_assert_console_end();
+
+	ut_assertok(run_command("bootflow list", 0));
+	ut_assert_nextlinen("Showing all");
+	ut_assert_nextlinen("Seq");
+	ut_assert_nextlinen("---");
+	ut_assert_nextlinen("  0  bls          ready   mmc          1  mmc11.bootdev.part_1      /boot/loader/entries/aabbccdd-6.17.0-bls.conf");
+	ut_assert_nextlinen("---");
+	ut_assert_skip_to_line("(1 bootflow, 1 valid)");
+	ut_assert_console_end();
+
+	/*
+	 * The prefix the entry was found under must be recorded, and the BLS
+	 * 'title' key must surface as the OS name
+	 */
+	ut_assertok(run_command("bootflow select 0", 0));
+	ut_assert_console_end();
+	ut_assertok(run_command("bootflow info", 0));
+	ut_assert_skip_to_line("Subdir:    /boot/");
+	ut_assert_skip_to_line("OS:        BLS prefix test");
+	ut_assert_skip_to_line("Error:     0");
+	ut_assert_console_end();
+
+	/*
+	 * Rescan on top of a selected bootflow. This frees the previous
+	 * bootflow, so it walks the path that would double-free a retained
+	 * bootmeth_priv: the bootflow is shallow-copied into the bootflow list,
+	 * leaving the iterator's temporary and the stored copy sharing it.
+	 */
+	ut_assertok(run_command("bootflow scan", 0));
+	ut_assert_console_end();
+	ut_assertok(run_command("bootflow select 0", 0));
+	ut_assert_console_end();
+
+	/*
+	 * Paths inside the entry stay relative to the partition root even
+	 * though the entry itself was found under '/boot/', so they are used
+	 * as written rather than rebased onto the prefix.
+	 */
+	ut_asserteq(1, run_command("bootflow boot", 0));
+	ut_assert_nextline("** Booting bootflow 'mmc11.bootdev.part_1' with bls");
+	ut_assert_skip_to_line("Retrieving file: /boot/vmlinuz-6.17.0-bls");
+	ut_assert_skip_to_line("Retrieving file: /boot/initramfs-6.17.0-bls.img");
+	ut_assert_skip_to_line("Retrieving file: /boot/dtb-6.17.0-bls/sandbox.dtb");
+	ut_assert_skip_to_line("sandbox: continuing, as we cannot run Linux");
+	ut_assert_nextline("Boot failed (err=-22)");
+	ut_assert_console_end();
+
 	/* Restore the order used by the device tree */
 	std->bootdev_order = old_order;
 
 	return 0;
 }
-BOOTSTD_TEST(bootflow_rauc, UTF_CONSOLE | UTF_DM | UTF_SCAN_FDT);
+BOOTSTD_TEST(bootflow_bls_prefix, UTF_CONSOLE | UTF_DM | UTF_SCAN_FDT);
 
 /* Check 'bootflow scan' provides a list of images */
 static int bootstd_images(struct unit_test_state *uts)
@@ -1482,30 +2106,49 @@ static int bootstd_images(struct unit_test_state *uts)
 	std->bootdev_order = old_order;
 
 	ut_assertok(run_command("bootflow list", 0));
-	ut_assert_skip_to_line("(4 bootflows, 4 valid)");
+	ut_assert_skip_to_line("(%d bootflows, %d valid)",
+			       4 + IS_ENABLED(CONFIG_BOOTMETH_BLS),
+			       4 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
 
 	ut_assertok(run_command("bootstd images", 0));
 	ut_assert_nextlinen("Seq");
 	ut_assert_nextlinen("---");
 	ut_assert_nextlinen("  0  mmc1.bootdev.part_1  extlinux_cfg");
-	ut_assert_nextlinen("  1  mmc4.bootdev.part_1  script");
-	ut_assert_nextlinen("  1  mmc4.bootdev.part_1  logo");
-	ut_assert_nextlinen("  2  mmc5.bootdev.part_2  x86_setup");
-	ut_assert_nextlinen("  2  mmc5.bootdev.part_2  cmdline");
-	ut_assert_nextlinen("  2  mmc5.bootdev.part_2  kernel                 -");
-	ut_assert_nextlinen("  3  mmc5.bootdev.part_4  x86_setup");
-	ut_assert_nextlinen("  3  mmc5.bootdev.part_4  cmdline");
-	ut_assert_nextlinen("  3  mmc5.bootdev.part_4  kernel                 -");
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS))
+		ut_assert_nextlinen("  1  mmc1.bootdev.part_1  extlinux_cfg");
+	ut_assert_nextlinen("  %x  mmc4.bootdev.part_1  script",
+			    1 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
+	ut_assert_nextlinen("  %x  mmc4.bootdev.part_1  logo",
+			    1 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
+	ut_assert_nextlinen("  %x  mmc5.bootdev.part_2  x86_setup",
+			    2 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
+	ut_assert_nextlinen("  %x  mmc5.bootdev.part_2  cmdline",
+			    2 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
+	ut_assert_nextlinen("  %x  mmc5.bootdev.part_2  kernel                 -",
+			    2 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
+	ut_assert_nextlinen("  %x  mmc5.bootdev.part_4  x86_setup",
+			    3 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
+	ut_assert_nextlinen("  %x  mmc5.bootdev.part_4  cmdline",
+			    3 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
+	ut_assert_nextlinen("  %x  mmc5.bootdev.part_4  kernel                 -",
+			    3 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
 	ut_assert_nextlinen("---");
-	ut_assert_nextline("(9 images)");
+	ut_assert_nextline("(%d images)", 9 + IS_ENABLED(CONFIG_BOOTMETH_BLS));
 
-	/* check the first image */
+	/* check the extlinux.conf image */
 	bflow = alist_get(&std->bootflows, 0, struct bootflow);
 	img = alist_get(&bflow->images, 0, struct bootflow_img);
 	ut_asserteq_strn("# extlinux.conf", map_sysmem(img->addr, 0));
 
-	/* check the second image */
-	bflow = alist_get(&std->bootflows, 1, struct bootflow);
+	if (IS_ENABLED(CONFIG_BOOTMETH_BLS)) {
+		/* check the BLS entry image */
+		bflow = alist_get(&std->bootflows, 1, struct bootflow);
+		img = alist_get(&bflow->images, 0, struct bootflow_img);
+		ut_asserteq_strn("# BLS type 1 ", map_sysmem(img->addr, 0));
+	}
+
+	/* check the script image */
+	bflow = alist_get(&std->bootflows, 1 + IS_ENABLED(CONFIG_BOOTMETH_BLS), struct bootflow);
 	img = alist_get(&bflow->images, 0, struct bootflow_img);
 
 	/* this is the length of the script in bytes */
@@ -1515,7 +2158,7 @@ static int bootstd_images(struct unit_test_state *uts)
 	ut_asserteq_strn("# DO NOT EDIT THIS FILE", ptr);
 
 	/* check the ChromiumOS images */
-	bflow = alist_get(&std->bootflows, 2, struct bootflow);
+	bflow = alist_get(&std->bootflows, 2 + IS_ENABLED(CONFIG_BOOTMETH_BLS), struct bootflow);
 	img = alist_get(&bflow->images, 1, struct bootflow_img);
 	ptr = map_sysmem(img->addr, 0);
 	ut_asserteq_strn("BOOT_IMAGE=/vmlinuz-5.15.0-121-generic root=", ptr);

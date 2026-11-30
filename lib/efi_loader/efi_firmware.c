@@ -364,7 +364,7 @@ static efi_status_t efi_fill_image_desc_array(
 
 		/* Check if the capsule authentication is enabled */
 		if (IS_ENABLED(CONFIG_EFI_CAPSULE_AUTHENTICATE))
-			image_info[0].attributes_setting |=
+			image_info[i].attributes_setting |=
 				IMAGE_ATTRIBUTE_AUTHENTICATION_REQUIRED;
 
 		image_info[i].hardware_instance = 1;
@@ -403,6 +403,13 @@ efi_status_t efi_firmware_capsule_authenticate(const void **p_image,
 
 		if (status == EFI_SECURITY_VIOLATION) {
 			printf("Capsule authentication check failed. Aborting update\n");
+			/*
+			 * Even though authentication failed, skip past the
+			 * auth wrapper so the caller can read the FMP payload
+			 * header for version information.
+			 */
+			*p_image = capsule_payload;
+			*p_image_size = capsule_payload_size;
 			return status;
 		} else if (status != EFI_SUCCESS) {
 			return status;
@@ -540,10 +547,9 @@ efi_status_t efi_firmware_verify_image(const void **p_image,
 	efi_guid_t *image_type_id;
 
 	ret = efi_firmware_capsule_authenticate(p_image, p_image_size);
+	efi_firmware_get_fw_version(p_image, p_image_size, state);
 	if (ret != EFI_SUCCESS)
 		return ret;
-
-	efi_firmware_get_fw_version(p_image, p_image_size, state);
 
 	image_type_id = efi_firmware_get_image_type_id(image_index);
 	if (!image_type_id)
@@ -766,23 +772,9 @@ efi_status_t EFIAPI efi_firmware_raw_set_image(
 		return EFI_EXIT(status);
 
 	/*
-	 * dfu_alt_num is assigned from 0 while image_index starts from 1.
-	 * dfu_alt_num is calculated by (image_index - 1) when multi bank update
-	 * is not used.
+	 * "dfu_alt_info" must be set before fwu_get_dfu_alt_num(), which
+	 * parses it through dfu_init_env_entities() to locate the image.
 	 */
-	dfu_alt_num = image_index - 1;
-	if (IS_ENABLED(CONFIG_FWU_MULTI_BANK_UPDATE)) {
-		/*
-		 * Based on the value of update bank, derive the
-		 * image index value.
-		 */
-		ret = fwu_get_dfu_alt_num(image_index, &dfu_alt_num);
-		if (ret) {
-			log_debug("Unable to get FWU image_index\n");
-			return EFI_EXIT(EFI_DEVICE_ERROR);
-		}
-	}
-
 	orig_dfu_env = env_get("dfu_alt_info");
 	if (orig_dfu_env) {
 		orig_dfu_env = strdup(orig_dfu_env);
@@ -797,9 +789,28 @@ efi_status_t EFIAPI efi_firmware_raw_set_image(
 		return EFI_EXIT(EFI_DEVICE_ERROR);
 	}
 
+	/*
+	 * dfu_alt_num is assigned from 0 while image_index starts from 1.
+	 * dfu_alt_num is calculated by (image_index - 1) when multi bank update
+	 * is not used.
+	 */
+	dfu_alt_num = image_index - 1;
+	if (IS_ENABLED(CONFIG_FWU_MULTI_BANK_UPDATE)) {
+		/*
+		 * Based on the value of update bank, derive the
+		 * image index value.
+		 */
+		ret = fwu_get_dfu_alt_num(image_index, &dfu_alt_num);
+		if (ret) {
+			log_debug("Unable to get FWU image_index\n");
+			goto restore_dfu;
+		}
+	}
+
 	ret = dfu_write_by_alt(dfu_alt_num, (void *)image, image_size,
 			       NULL, NULL);
 
+restore_dfu:
 	if (env_set("dfu_alt_info", orig_dfu_env))
 		log_warning("Unable to restore env variable \"dfu_alt_info\".  Further DFU operations may fail!\n");
 

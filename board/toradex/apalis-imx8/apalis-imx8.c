@@ -17,6 +17,7 @@
 #include <command.h>
 #include <env.h>
 #include <errno.h>
+#include <fdt_support.h>
 #include <linux/bitops.h>
 #include <linux/delay.h>
 #include <linux/libfdt.h>
@@ -43,6 +44,14 @@
 				 (SC_PAD_28FDSOI_PS_PD << PADRING_PULL_SHIFT) | \
 				 (SC_PAD_28FDSOI_DSE_DV_HIGH << PADRING_DSE_SHIFT))
 
+#define WIFI_DETECT_PAD_CTRL	((SC_PAD_CONFIG_NORMAL << PADRING_CONFIG_SHIFT) | \
+				 (SC_PAD_ISO_OFF << PADRING_LPCONFIG_SHIFT) | \
+				 (SC_PAD_28FDSOI_PS_NONE << PADRING_PULL_SHIFT) | \
+				 (SC_PAD_28FDSOI_DSE_DV_HIGH << PADRING_DSE_SHIFT))
+
+#define PCIEB_PERST_GPIO	"GPIO5_0"
+#define PCIEB_BASE_ADDR		0x5f010000
+
 #define TDX_USER_FUSE_BLOCK1_A	276
 #define TDX_USER_FUSE_BLOCK1_B	277
 #define TDX_USER_FUSE_BLOCK2_A	278
@@ -61,6 +70,10 @@ static iomux_cfg_t pcb_vers_detect[] = {
 static iomux_cfg_t pcb_vers_default[] = {
 	SC_P_MIPI_DSI0_GPIO0_00 | MUX_MODE_ALT(3) | MUX_PAD_CTRL(PCB_VERS_DEFAULT),
 	SC_P_MIPI_DSI0_GPIO0_01 | MUX_MODE_ALT(3) | MUX_PAD_CTRL(PCB_VERS_DEFAULT),
+};
+
+static iomux_cfg_t wifi_detect_pads[] = {
+	SC_P_PCIE_CTRL1_PERST_B | MUX_MODE_ALT(3) | MUX_PAD_CTRL(WIFI_DETECT_PAD_CTRL),
 };
 
 static iomux_cfg_t uart1_pads[] = {
@@ -120,19 +133,25 @@ static void get_tdx_user_fuse(struct tdx_user_fuses *tdxuserfuse)
 	tdxuserfuse->ramid = fuse_block & GENMASK(3, 0);
 }
 
+static bool is_imx8qp(void)
+{
+	u32 val = 0;
+	int scierr = sc_misc_otp_fuse_read(-1, 6, &val);
+
+	if (!scierr) {
+		/* QP has one A72 core disabled */
+		return ((val >> 4) & 0x3) != 0x0;
+	}
+
+	return false;
+}
+
 void board_mem_get_layout(u64 *phys_sdram_1_start,
 			  u64 *phys_sdram_1_size,
 			  u64 *phys_sdram_2_start,
 			  u64 *phys_sdram_2_size)
 {
-	u32 is_quadplus = 0, val = 0;
 	struct tdx_user_fuses tdxramfuses;
-	int scierr = sc_misc_otp_fuse_read(-1, 6, &val);
-
-	if (!scierr) {
-		/* QP has one A72 core disabled */
-		is_quadplus = ((val >> 4) & 0x3) != 0x0;
-	}
 
 	get_tdx_user_fuse(&tdxramfuses);
 
@@ -154,7 +173,7 @@ void board_mem_get_layout(u64 *phys_sdram_1_start,
 		*phys_sdram_2_size = SZ_4G + SZ_2G;
 		break;
 	default:
-		if (is_quadplus)
+		if (is_imx8qp())
 			/* Our QP based SKUs only have 2 GB RAM (PHYS_SDRAM_1_SIZE) */
 			*phys_sdram_2_size = 0x0UL;
 		else
@@ -245,18 +264,10 @@ static void select_dt_from_module_version(void)
 	else
 		env_set("variant", "-v1.1");
 
-	switch (tdx_hw_tag.prodid) {
-	/* Select Apalis iMX8QP device trees */
-	case APALIS_IMX8QP_WIFI_BT:
-	case APALIS_IMX8QP:
-	case APALIS_IMX8QP_WIFI_BT_1300MHZ:
-	case APALIS_IMX8QP_1300MHZ:
+	if (is_imx8qp())
 		env_set("soc", "imx8qp");
-		break;
-	default:
+	else
 		env_set("soc", "imx8qm");
-		break;
-	}
 }
 
 static int do_select_dt_from_module_version(struct cmd_tbl *cmdtp, int flag,
@@ -292,9 +303,51 @@ void reset_cpu(void)
 	} while (1);
 }
 
+/*
+ * The on-module Wi-Fi is assembled only on the WB variants, together with
+ * the 10k pull-down on PCIE_CTRL1_PERST_B, a module input the module never
+ * drives. On the other variants the pad is unconnected. The pad is driven
+ * high, released and read right away: an unconnected pad keeps its charge
+ * (leakage is below 1 uA), with the pull-down it is low within
+ * nanoseconds.
+ */
+static bool apalis_imx8_has_wifi(void)
+{
+	struct gpio_desc perst;
+	int val;
+
+	if (dm_gpio_lookup_name(PCIEB_PERST_GPIO, &perst))
+		return true;
+
+	if (dm_gpio_request(&perst, "Wi-Fi detection on PCIE_CTRL1_PERST_B"))
+		return true;
+
+	imx8_iomux_setup_multiple_pads(wifi_detect_pads,
+				       ARRAY_SIZE(wifi_detect_pads));
+
+	dm_gpio_set_dir_flags(&perst, GPIOD_IS_OUT | GPIOD_IS_OUT_ACTIVE);
+	udelay(10);
+	dm_gpio_set_dir_flags(&perst, GPIOD_IS_IN);
+	udelay(2);
+	val = dm_gpio_get_value(&perst);
+
+	dm_gpio_free(perst.dev, &perst);
+
+	return val != 1;
+}
+
 #if defined(CONFIG_OF_LIBFDT) && defined(CONFIG_OF_BOARD_SETUP)
 int ft_board_setup(void *blob, struct bd_info *bd)
 {
+	int off;
+
+	if (!apalis_imx8_has_wifi()) {
+		off = fdt_node_offset_by_compat_reg(blob, "fsl,imx8q-pcie",
+						    PCIEB_BASE_ADDR);
+		if (off >= 0)
+			fdt_status_disabled(blob, off);
+	}
+
 	return ft_common_board_setup(blob, bd);
 }
 #endif
@@ -308,7 +361,7 @@ int board_late_init(void)
 {
 #ifdef CONFIG_ENV_VARS_UBOOT_RUNTIME_CONFIG
 /* TODO move to common */
-	env_set("board_name", "Apalis iMX8QM");
+	env_set("board_name", is_imx8qp() ? "Apalis iMX8QP" : "Apalis iMX8QM");
 	env_set("board_rev", "v1.0");
 #endif
 

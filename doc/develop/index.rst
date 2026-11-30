@@ -45,6 +45,7 @@ Implementation
    cedit
    event
    global_data
+   imagemap
    lmb
    logging
    makefiles
@@ -53,6 +54,7 @@ Implementation
    printf
    smbios
    spl
+   splash
    falcon
    uefi/index
    vbe

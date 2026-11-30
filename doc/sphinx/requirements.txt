@@ -1,6 +1,6 @@
 alabaster==1.0.0
 babel==2.16.0
-certifi==2024.8.30
+certifi==2026.10.19
 charset-normalizer==3.4.0
 docutils==0.21.2
 idna==3.10
@@ -23,4 +23,4 @@ sphinxcontrib-jquery==4.1
 sphinxcontrib-jsmath==1.0.1
 sphinxcontrib-qthelp==2.0.0
 sphinxcontrib-serializinghtml==2.0.0
-urllib3==2.7.0
+urllib3==2.8.0

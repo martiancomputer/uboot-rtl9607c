@@ -120,7 +120,7 @@ struct blk_desc {
  *
  * Return: - 1 if block returned from cache, 0 otherwise.
  */
-int blkcache_read(int iftype, int dev,
+int blkcache_read(int iftype, int dev, int hwpart,
 		  lbaint_t start, lbaint_t blkcnt,
 		  unsigned long blksz, void *buffer);
 
@@ -136,7 +136,7 @@ int blkcache_read(int iftype, int dev,
  * @param buffer - buffer containing data to cache
  *
  */
-void blkcache_fill(int iftype, int dev,
+void blkcache_fill(int iftype, int dev, int hwpart,
 		   lbaint_t start, lbaint_t blkcnt,
 		   unsigned long blksz, void const *buffer);
 
@@ -180,14 +180,14 @@ void blkcache_free(void);
 
 #else
 
-static inline int blkcache_read(int iftype, int dev,
+static inline int blkcache_read(int iftype, int dev, int hwpart,
 				lbaint_t start, lbaint_t blkcnt,
 				unsigned long blksz, void *buffer)
 {
 	return 0;
 }
 
-static inline void blkcache_fill(int iftype, int dev,
+static inline void blkcache_fill(int iftype, int dev, int hwpart,
 				 lbaint_t start, lbaint_t blkcnt,
 				 unsigned long blksz, void const *buffer) {}
 
@@ -529,7 +529,8 @@ static inline ulong blk_dread(struct blk_desc *block_dev, lbaint_t start,
 {
 	ulong blks_read;
 	if (blkcache_read(block_dev->uclass_id, block_dev->devnum,
-			  start, blkcnt, block_dev->blksz, buffer))
+			  block_dev->hwpart, start, blkcnt, block_dev->blksz,
+			  buffer))
 		return blkcnt;
 
 	/*
@@ -540,7 +541,8 @@ static inline ulong blk_dread(struct blk_desc *block_dev, lbaint_t start,
 	blks_read = block_dev->block_read(block_dev, start, blkcnt, buffer);
 	if (blks_read == blkcnt)
 		blkcache_fill(block_dev->uclass_id, block_dev->devnum,
-			      start, blkcnt, block_dev->blksz, buffer);
+			      block_dev->hwpart, start, blkcnt,
+			      block_dev->blksz, buffer);
 
 	return blks_read;
 }
@@ -740,13 +742,24 @@ int blk_select_hwpart_devnum(enum uclass_id uclass_id, int devnum, int hwpart);
 const char *blk_get_uclass_name(enum uclass_id uclass_id);
 
 /**
+ * blk_get_uclass_id() - Get the interface type for a name
+ *
+ * This does not look up or probe any device, so it can be used to validate
+ * an interface name before a device of that type exists.
+ *
+ * @uclass_idname: Interface name to check, e.g. "mmc"
+ * Return: interface type, or UCLASS_INVALID if the name is not known
+ */
+enum uclass_id blk_get_uclass_id(const char *uclass_idname);
+
+/**
  * blk_common_cmd() - handle common commands with block devices
  *
  * @args: Number of arguments to the command (argv[0] is the command itself)
  * @argv: Command arguments
  * @uclass_id: Interface type
  * @cur_devnump: Current device number for this interface type
- * Return: 0 if OK, CMD_RET_ERROR on error
+ * Return: 0 if OK, CMD_RET_FAILURE on error
  */
 int blk_common_cmd(int argc, char *const argv[], enum uclass_id uclass_id,
 		   int *cur_devnump);

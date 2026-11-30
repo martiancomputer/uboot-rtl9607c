@@ -16,6 +16,7 @@ config TARGET_AM642_A53_EVM
 	imply BOARD
 	imply SPL_BOARD
 	imply TI_I2C_BOARD_DETECT
+	imply OF_SYSTEM_SETUP
 
 config TARGET_AM642_R5_EVM
 	bool "TI K3 based AM642 EVM running on R5"
@@ -26,6 +27,7 @@ config TARGET_AM642_R5_EVM
 	select SPL_RAM
 	select K3_DDRSS
 	select BINMAN
+	select TOOLS_MKEFICAPSULE
 	imply SYS_K3_SPL_ATF
 	imply TI_I2C_BOARD_DETECT
 
@@ -46,6 +48,7 @@ config TARGET_PHYCORE_AM64X_R5
 	select SPL_RAM
 	select K3_DDRSS
 	select BINMAN
+	select TOOLS_MKEFICAPSULE
 	imply SYS_K3_SPL_ATF
 
 endchoice

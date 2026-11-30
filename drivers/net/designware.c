@@ -37,9 +37,8 @@
 #include <asm/arch/gmac.h>
 #endif
 
-static int dw_mdio_read(struct mii_dev *bus, int addr, int devad, int reg)
+static int __dw_mdio_read(struct dw_eth_dev *priv, int addr, int reg)
 {
-	struct dw_eth_dev *priv = dev_get_priv((struct udevice *)bus->priv);
 	struct eth_mac_regs *mac_p = priv->mac_regs_p;
 	ulong start;
 	u16 miiaddr;
@@ -60,10 +59,8 @@ static int dw_mdio_read(struct mii_dev *bus, int addr, int devad, int reg)
 	return -ETIMEDOUT;
 }
 
-static int dw_mdio_write(struct mii_dev *bus, int addr, int devad, int reg,
-			u16 val)
+static int __dw_mdio_write(struct dw_eth_dev *priv, int addr, int reg, u16 val)
 {
-	struct dw_eth_dev *priv = dev_get_priv((struct udevice *)bus->priv);
 	struct eth_mac_regs *mac_p = priv->mac_regs_p;
 	ulong start;
 	u16 miiaddr;
@@ -85,6 +82,21 @@ static int dw_mdio_write(struct mii_dev *bus, int addr, int devad, int reg,
 	};
 
 	return ret;
+}
+
+static int dw_mdio_read(struct mii_dev *bus, int addr, int devad, int reg)
+{
+	struct dw_eth_dev *priv = dev_get_priv((struct udevice *)bus->priv);
+
+	return __dw_mdio_read(priv, addr, reg);
+}
+
+static int dw_mdio_write(struct mii_dev *bus, int addr, int devad, int reg,
+			 u16 val)
+{
+	struct dw_eth_dev *priv = dev_get_priv((struct udevice *)bus->priv);
+
+	return __dw_mdio_write(priv, addr, reg, val);
 }
 
 #if CONFIG_IS_ENABLED(DM_GPIO)
@@ -137,32 +149,40 @@ static int dw_bb_mdio_reset(struct mii_dev *bus)
 
 #endif
 
-#if IS_ENABLED(CONFIG_DM_MDIO)
-int designware_eth_mdio_read(struct udevice *mdio_dev, int addr, int devad, int reg)
+static int designware_eth_mdio_read(struct udevice *mdio_dev, int addr,
+				    int devad, int reg)
 {
-	struct mdio_perdev_priv *pdata = dev_get_uclass_priv(mdio_dev);
+	/* The MAC has no priv if its probe failed */
+	struct dw_eth_dev *priv = dev_get_priv(mdio_dev->parent);
 
-	return dw_mdio_read(pdata->mii_bus, addr, devad, reg);
+	if (!priv)
+		return -ENODEV;
+
+	return __dw_mdio_read(priv, addr, reg);
 }
 
-int designware_eth_mdio_write(struct udevice *mdio_dev, int addr, int devad, int reg, u16 val)
+static int designware_eth_mdio_write(struct udevice *mdio_dev, int addr,
+				     int devad, int reg, u16 val)
 {
-	struct mdio_perdev_priv *pdata = dev_get_uclass_priv(mdio_dev);
+	struct dw_eth_dev *priv = dev_get_priv(mdio_dev->parent);
 
-	return dw_mdio_write(pdata->mii_bus, addr, devad, reg, val);
+	if (!priv)
+		return -ENODEV;
+
+	return __dw_mdio_write(priv, addr, reg, val);
 }
 
 #if CONFIG_IS_ENABLED(DM_GPIO)
 int designware_eth_mdio_reset(struct udevice *mdio_dev)
 {
-	struct mdio_perdev_priv *mdio_pdata = dev_get_uclass_priv(mdio_dev);
-	struct udevice *dev = mdio_pdata->mii_bus->priv;
+	if (!dev_get_priv(mdio_dev->parent))
+		return -ENODEV;
 
-	return __dw_mdio_reset(dev->parent);
+	return __dw_mdio_reset(mdio_dev->parent);
 }
 #endif
 
-static const struct mdio_ops designware_eth_mdio_ops = {
+static __maybe_unused const struct mdio_ops designware_eth_mdio_ops = {
 	.read = designware_eth_mdio_read,
 	.write = designware_eth_mdio_write,
 #if CONFIG_IS_ENABLED(DM_GPIO)
@@ -170,18 +190,10 @@ static const struct mdio_ops designware_eth_mdio_ops = {
 #endif
 };
 
-static int designware_eth_mdio_probe(struct udevice *dev)
-{
-	/* Use the priv data of parent */
-	dev_set_priv(dev, dev_get_priv(dev->parent));
-
-	return 0;
-}
-
+#if CONFIG_IS_ENABLED(DM_MDIO)
 U_BOOT_DRIVER(designware_eth_mdio) = {
 	.name = "eth_designware_mdio",
 	.id = UCLASS_MDIO,
-	.probe = designware_eth_mdio_probe,
 	.ops = &designware_eth_mdio_ops,
 	.plat_auto = sizeof(struct mdio_perdev_priv),
 };
@@ -208,16 +220,14 @@ static int dw_mdio_init(const char *name, void *priv)
 	return mdio_register(bus);
 }
 
-#if IS_ENABLED(CONFIG_DM_MDIO)
-static int dw_dm_mdio_init(const char *name, void *priv)
+int dw_dm_mdio_bind(struct udevice *dev)
 {
-	struct udevice *dev = priv;
+	struct udevice *mdiodev;
 	ofnode node;
 	int ret;
 
 	ofnode_for_each_subnode(node, dev_ofnode(dev)) {
 		const char *subnode_name = ofnode_get_name(node);
-		struct udevice *mdiodev;
 
 		if (strcmp(subnode_name, "mdio"))
 			continue;
@@ -231,10 +241,11 @@ static int dw_dm_mdio_init(const char *name, void *priv)
 	}
 
 	printf("%s: mdio node is missing, registering legacy mdio bus", __func__);
-
-	return dw_mdio_init(name, priv);
+	ret = device_bind_driver(dev, "eth_designware_mdio", dev->name, &mdiodev);
+	if (ret)
+		debug("%s: not able to create mdio bus\n", __func__);
+	return ret;
 }
-#endif
 
 #if IS_ENABLED(CONFIG_BITBANGMII) && IS_ENABLED(CONFIG_DM_GPIO)
 static int dw_eth_bb_mdio_active(struct mii_dev *miidev)
@@ -498,16 +509,33 @@ static int dw_adjust_link(struct dw_eth_dev *priv, struct eth_mac_regs *mac_p,
 	if (phydev->interface == PHY_INTERFACE_MODE_SGMII) {
 		ulong start;
 
-		/* Indirect access to VR_MII_MMD registers */
-		writew((VR_MII_MMD >> 9), PCS_BA + PCS_IND_AC);
-		/* Set PCS_Mode to SGMII */
-		clrsetbits_le16(PCS_BA + VR_MII_MMD_AN_CTRL, BIT(1), BIT(2));
-		/* Set Auto Speed Mode Change */
-		setbits_le16(PCS_BA + VR_MII_MMD_CTRL1, BIT(9));
 		/* Indirect access to SR_MII_MMD registers */
 		writew((SR_MII_MMD >> 9), PCS_BA + PCS_IND_AC);
-		/* Restart Auto-Negotiation */
-		setbits_le16(PCS_BA + SR_MII_MMD_CTRL, BIT(9) | BIT(12));
+		/* Disable SGMII PCS Auto-Negotiation */
+		clrbits_le16(PCS_BA + SR_MII_MMD_CTRL, BIT(12));
+
+		switch (phydev->speed) {
+		    case SPEED_1000:
+			/* SR_MII_CTRL.SS6=1 */
+			setbits_le16(PCS_BA, BIT(6));
+			/* SR_MII_CTRL.SS13=0 */
+			clrbits_le16(PCS_BA, BIT(13));
+			break;
+		    case SPEED_100:
+			/* SR_MII_CTRL.SS6=0 */
+			clrbits_le16(PCS_BA, BIT(6));
+			/* SR_MII_CTRL.SS13=1 */
+			setbits_le16(PCS_BA, BIT(13));
+			break;
+		    case SPEED_10:
+			/* SR_MII_CTRL.SS6=0 */
+			clrbits_le16(PCS_BA, BIT(6));
+			/* SR_MII_CTRL.SS13=0 */
+			clrbits_le16(PCS_BA, BIT(13));
+			break;
+		    default:
+			break;
+		}
 
 		printf("SGMII PHY Wait for link up \n");
 		/* SGMII PHY Wait for link up */
@@ -757,24 +785,24 @@ static int dw_phy_init(struct dw_eth_dev *priv, void *dev)
 	if (IS_ENABLED(CONFIG_DM_ETH_PHY))
 		eth_phy_set_mdio_bus(dev, NULL);
 
-#if IS_ENABLED(CONFIG_DM_MDIO)
-	phydev = dm_eth_phy_connect(dev);
-	if (!phydev)
-		return -ENODEV;
-#else
-	int phy_addr = -1;
+	if (IS_ENABLED(CONFIG_DM_MDIO)) {
+		phydev = dm_eth_phy_connect(dev);
+		if (!phydev)
+			return -ENODEV;
+	} else {
+		int phy_addr = -1;
 
-	if (IS_ENABLED(CONFIG_DM_ETH_PHY))
-		phy_addr = eth_phy_get_addr(dev);
+		if (IS_ENABLED(CONFIG_DM_ETH_PHY))
+			phy_addr = eth_phy_get_addr(dev);
 
 #ifdef CONFIG_PHY_ADDR
-	phy_addr = CONFIG_PHY_ADDR;
+		phy_addr = CONFIG_PHY_ADDR;
 #endif
 
-	phydev = phy_connect(priv->bus, phy_addr, dev, priv->interface);
-	if (!phydev)
-		return -ENODEV;
-#endif
+		phydev = phy_connect(priv->bus, phy_addr, dev, priv->interface);
+		if (!phydev)
+			return -ENODEV;
+	}
 
 	phydev->supported &= PHY_GBIT_FEATURES;
 	if (priv->max_speed) {
@@ -855,6 +883,8 @@ static int designware_eth_bind(struct udevice *dev)
 		}
 	}
 
+	if (IS_ENABLED(CONFIG_DM_MDIO))
+		return dw_dm_mdio_bind(dev);
 	return 0;
 }
 
@@ -907,7 +937,8 @@ int designware_eth_probe(struct udevice *dev)
 		ret = regulator_set_enable_if_allowed(phy_supply, true);
 		if (ret) {
 			puts("Error enabling phy supply\n");
-			return ret;
+			err = ret;
+			goto mdio_err;
 		}
 #if IS_ENABLED(CONFIG_ARCH_NPCM8XX)
 		int phy_uv;
@@ -917,7 +948,8 @@ int designware_eth_probe(struct udevice *dev)
 			ret = regulator_set_value(phy_supply, phy_uv);
 			if (ret) {
 				puts("Error setting phy voltage\n");
-				return ret;
+				err = ret;
+				goto mdio_err;
 			}
 		}
 #endif
@@ -952,6 +984,15 @@ int designware_eth_probe(struct udevice *dev)
 	priv->interface = pdata->phy_interface;
 	priv->max_speed = pdata->max_speed;
 
+#if CONFIG_IS_ENABLED(DM_GPIO)
+	ret = gpio_request_parsed(dev, &priv->reset_gpio_spec,
+				  &priv->reset_gpio);
+	if (ret && ret != -ENOENT) {
+		err = ret;
+		goto gpio_err;
+	}
+#endif
+
 #if IS_ENABLED(CONFIG_BITBANGMII) && IS_ENABLED(CONFIG_DM_GPIO)
 	if (dev_read_bool(dev, "snps,bitbang-mii")) {
 		ret = dw_bb_mdio_init(dev->name, dev);
@@ -962,17 +1003,15 @@ int designware_eth_probe(struct udevice *dev)
 	} else
 #endif
 	{
-#if IS_ENABLED(CONFIG_DM_MDIO)
-		ret = dw_dm_mdio_init(dev->name, dev);
-#else
-		ret = dw_mdio_init(dev->name, dev);
-#endif
-		if (ret) {
-			err = ret;
-			goto mdio_err;
-		}
-		priv->bus = miiphy_get_dev_by_name(dev->name);
 		priv->dev = dev;
+		if (!IS_ENABLED(CONFIG_DM_MDIO)) {
+			ret = dw_mdio_init(dev->name, dev);
+			if (ret) {
+				err = ret;
+				goto mdio_err;
+			}
+			priv->bus = miiphy_get_dev_by_name(dev->name);
+		}
 	}
 
 	ret = dw_phy_init(priv, dev);
@@ -985,6 +1024,11 @@ int designware_eth_probe(struct udevice *dev)
 	mdio_unregister(priv->bus);
 	mdio_free(priv->bus);
 mdio_err:
+#if CONFIG_IS_ENABLED(DM_GPIO)
+	if (dm_gpio_is_valid(&priv->reset_gpio))
+		dm_gpio_free(dev, &priv->reset_gpio);
+gpio_err:
+#endif
 
 #ifdef CONFIG_CLK
 clk_err:
@@ -1003,6 +1047,10 @@ static int designware_eth_remove(struct udevice *dev)
 	free(priv->phydev);
 	mdio_unregister(priv->bus);
 	mdio_free(priv->bus);
+#if CONFIG_IS_ENABLED(DM_GPIO)
+	if (dm_gpio_is_valid(&priv->reset_gpio))
+		dm_gpio_free(dev, &priv->reset_gpio);
+#endif
 
 #ifdef CONFIG_CLK
 	return clk_release_all(priv->clocks, priv->clock_count);
@@ -1043,8 +1091,8 @@ int designware_eth_of_to_plat(struct udevice *dev)
 	if (dev_read_bool(dev, "snps,reset-active-low"))
 		reset_flags |= GPIOD_ACTIVE_LOW;
 
-	ret = gpio_request_by_name(dev, "snps,reset-gpio", 0,
-		&priv->reset_gpio, reset_flags);
+	ret = gpio_parse_by_name(dev, "snps,reset-gpio", 0, reset_flags,
+				 &priv->reset_gpio_spec);
 	if (ret == 0) {
 		ret = dev_read_u32_array(dev, "snps,reset-delays-us",
 					 dw_pdata->reset_delays, 3);

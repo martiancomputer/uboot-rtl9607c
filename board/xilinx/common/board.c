@@ -21,6 +21,7 @@
 #include <asm/sections.h>
 #if defined(CONFIG_ARCH_VERSAL) || defined(CONFIG_ARCH_VERSAL2)
 #include <asm/arch/hardware.h>
+#include <asm/arch/sys_proto.h>
 #endif
 #include <dm/uclass.h>
 #include <i2c.h>
@@ -233,7 +234,12 @@ static int xilinx_read_eeprom_fru(struct udevice *dev, char *name,
 		goto end;
 	}
 
-	fru_capture((unsigned long)fru_content);
+	ret = fru_capture((unsigned long)fru_content, eeprom_size);
+	if (ret) {
+		printf("%s: FRU capture failed\n", __func__);
+		goto end;
+	}
+
 	if (gd->flags & GD_FLG_RELOC || (_DEBUG && IS_ENABLED(CONFIG_DTB_RESELECT))) {
 		printf("Xilinx I2C FRU format at %s:\n", name);
 		ret = fru_display(0);
@@ -569,12 +575,16 @@ int __maybe_unused board_fit_config_name_match(const char *name)
 
 char * __maybe_unused __weak board_name_decode(void)
 {
-	char *board_local_name;
 	struct xilinx_board_description *desc;
+	char *board_local_name;
+	size_t len = 0;
 	int i, id;
 
-	board_local_name = calloc(1, MAX_NAME_LENGTH);
 	if (!board_info)
+		return NULL;
+
+	board_local_name = calloc(1, MAX_NAME_LENGTH);
+	if (!board_local_name)
 		return NULL;
 
 	for (id = 0; id <= highest_id; id++) {
@@ -590,39 +600,36 @@ char * __maybe_unused __weak board_name_decode(void)
 
 		/* The first string should be soc name */
 		if (!id)
-			strcat(board_local_name, CONFIG_SYS_BOARD);
+			len = strlcat(board_local_name, CONFIG_SYS_BOARD, MAX_NAME_LENGTH);
 
 		/*
 		 * For two purpose here:
 		 * soc_name- eg: zynqmp-
 		 * and between base board and CC eg: ..revA-sck...
 		 */
-		strcat(board_local_name, "-");
+		len = strlcat(board_local_name, "-", MAX_NAME_LENGTH);
 
 		if (desc->name[0]) {
 			/* For DT composition name needs to be lowercase */
 			for (i = 0; i < sizeof(desc->name); i++)
 				desc->name[i] = tolower(desc->name[i]);
 
-			strcat(board_local_name, desc->name);
+			len = strlcat(board_local_name, desc->name, MAX_NAME_LENGTH);
 		}
 		if (desc->revision[0]) {
-			strcat(board_local_name, "-rev");
+			len = strlcat(board_local_name, "-rev", MAX_NAME_LENGTH);
 
 			/* And revision needs to be uppercase */
 			for (i = 0; i < sizeof(desc->revision); i++)
 				desc->revision[i] = toupper(desc->revision[i]);
 
-			strcat(board_local_name, desc->revision);
+			len = strlcat(board_local_name, desc->revision, MAX_NAME_LENGTH);
 		}
-	}
 
-	/*
-	 * Longer strings will end up with buffer overflow and potential
-	 * attacks that's why check it
-	 */
-	if (strlen(board_local_name) >= MAX_NAME_LENGTH)
-		panic("Board name can't be determined\n");
+		/* Reject truncated board names. */
+		if (len >= MAX_NAME_LENGTH)
+			panic("Board name can't be determined\n");
+	}
 
 	if (strlen(board_local_name))
 		return board_local_name;
@@ -691,7 +698,7 @@ int embedded_dtb_select(void)
 
 #ifdef CONFIG_OF_BOARD_SETUP
 #define MAX_RAND_SIZE 8
-int ft_board_setup(void *blob, struct bd_info *bd)
+int __weak ft_board_setup(void *blob, struct bd_info *bd)
 {
 	static const struct node_info nodes[] = {
 		{ "arm,pl353-nand-r2p1", MTD_DEV_TYPE_NAND, },
@@ -752,10 +759,7 @@ static int plat_get_boot_index(void)
 {
 	u32 val;
 
-	if (IS_ENABLED(CONFIG_ZYNQMP_FIRMWARE))
-		val = zynqmp_pm_get_pmc_global_pggs_reg(PMC_GLOBAL_PGGS4_REG);
-	else
-		val = readl(PMC_GLOBAL_PGGS4_REG);
+	val = zynqmp_pm_get_pmc_global_pggs_reg(PMC_GLOBAL_PGGS4_REG);
 
 	if (FIELD_GET(MAGIC_MASK, val) != MAGIC_NUM) {
 		log_err("FWU requires PMC magic number 0x%x\n", MAGIC_NUM);

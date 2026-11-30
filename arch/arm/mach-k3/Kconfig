@@ -6,12 +6,15 @@ choice
 
 config SOC_K3_AM625
 	bool "TI's K3 based AM625 SoC Family Support"
+	select SPL_DM_EVENT if SPL
 
 config SOC_K3_AM62A7
 	bool "TI's K3 based AM62A7 SoC Family Support"
+	select SPL_DM_EVENT if SPL
 
 config SOC_K3_AM62P5
 	bool "TI's K3 based AM62P5 SoC Family Support"
+	select SPL_DM_EVENT if SPL
 
 config SOC_K3_AM642
 	bool "TI's K3 based AM642 SoC Family Support"
@@ -30,6 +33,7 @@ config SOC_K3_J721S2
 
 config SOC_K3_J722S
 	bool "TI's K3 based J722S SoC Family Support"
+	select SPL_DM_EVENT if SPL
 
 config SOC_K3_J784S4
 	bool "TI's K3 based J784S4 SoC Family Support"
@@ -177,26 +181,46 @@ config NR_DRAM_BANKS
 config K3_REMOTEPROC_R5F
 	bool "Enable K3 Remoteproc driver for R5F"
 	depends on ARM64
+	select REMOTEPROC
 	imply REMOTEPROC_TI_K3_R5F
 	default y if (SOC_K3_AM62A7 || SOC_K3_AM654 || SOC_K3_J721E || SOC_K3_J784S4 || SOC_K3_J721S2 || SOC_K3_J722S || SOC_K3_AM62P5 || SOC_K3_AM642)
 
 config K3_REMOTEPROC_DSP
 	bool "Enable K3 Remoteproc driver for DSP"
 	depends on ARM64
+	select REMOTEPROC
 	imply REMOTEPROC_TI_K3_DSP
 	default y if (SOC_K3_AM62A7 || SOC_K3_J721E || SOC_K3_J784S4 || SOC_K3_J721S2 || SOC_K3_J722S)
 
 config K3_REMOTEPROC_M4F
 	bool "Enable K3 Remoteproc driver for M4F"
 	depends on ARM64
+	select REMOTEPROC
 	imply REMOTEPROC_TI_K3_M4F
 	default y if (SOC_K3_AM625 || SOC_K3_AM642)
 
 config K3_REMOTEPROC_PRU
 	bool "Enable K3 Remoteproc driver for PRU"
 	depends on ARM64
+	select REMOTEPROC
 	imply REMOTEPROC_TI_PRU
 	default y if (SOC_K3_AM642 || SOC_K3_AM654)
+
+config K3_HSM_FW
+	bool "Package firmware for HSM core"
+	depends on (SOC_K3_J721S2 || SOC_K3_J784S4 || SOC_K3_J722S)
+	help
+	  Enabling this will indicate that the system has a HSM (High Security
+	  Module) M4 Core and the firmware for the core is available. When
+	  enabled, the firmware for HSM core will be packaged inside tispl.bin.
+
+config K3_HSM_LOAD_ADDR
+	hex "Load address of HSM image"
+	depends on K3_HSM_FW
+	default 0x82000000
+	help
+	  The load address for the HSM image. This value is used to build the
+	  FIT image header that places HSM image in memory.
 
 if CPU_V7R
 source "arch/arm/mach-k3/r5/Kconfig"

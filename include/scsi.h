@@ -144,13 +144,12 @@ struct scsi_cmd {
 #define SCSI_MODE_SEN10	0x5A		/* Mode Sense 10-byte (Device Specific) */
 #define SCSI_READ_BUFF	0x3C		/* Read Buffer (O) */
 #define SCSI_REQ_SENSE	0x03		/* Request Sense (MANDATORY) */
-#define SCSI_SEND_DIAG	0x1D		/* Send Diagnostic (O) */
+#define SCSI_SEND_DIAG	0x1D		/* Send Diagnostic (MANDATORY) */
 #define SCSI_TST_U_RDY	0x00		/* Test Unit Ready (MANDATORY) */
 #define SCSI_WRITE_BUFF	0x3B		/* Write Buffer (O) */
 /***************************************************************************
  *			  %%% Commands Unique to Direct Access Devices %%%
  ***************************************************************************/
-#define SCSI_COMPARE		0x39		/* Compare (O) */
 #define SCSI_FORMAT		0x04		/* Format Unit (MANDATORY) */
 #define SCSI_LCK_UN_CAC	0x36		/* Lock Unlock Cache (O) */
 #define SCSI_PREFETCH	0x34		/* Prefetch (O) */
@@ -172,7 +171,6 @@ struct scsi_cmd {
 #define SCSI_SRCH_DAT_L	0x32		/* Search Data Low (O) */
 #define SCSI_SEEK6		0x0B		/* Seek 6-Byte (O) */
 #define SCSI_SEEK10		0x2B		/* Seek 10-Byte (O) */
-#define SCSI_SEND_DIAG	0x1D		/* Send Diagnostics (MANDATORY) */
 #define SCSI_SET_LIMIT	0x33		/* Set Limits (O) */
 #define SCSI_START_STP	0x1B		/* Start/Stop Unit (O) */
 #define SCSI_SYNC_CACHE	0x35		/* Synchronize Cache (O) */
@@ -183,6 +181,8 @@ struct scsi_cmd {
 #define SCSI_WRITE_LONG	0x3F		/* Write Long (O) */
 #define SCSI_WRITE_SAME	0x41		/* Write Same (O) */
 #define SCSI_UNMAP	0x42		/* Write 10-Byte (MANDATORY) */
+#define SCSI_SECURITY_PROTOCOL_IN	0xA2	/* Security Protocol In (O) */
+#define SCSI_SECURITY_PROTOCOL_OUT	0xB5	/* Security Protocol Out (O) */
 
 /**
  * enum scsi_cmd_phase - current phase of the SCSI protocol
@@ -343,6 +343,14 @@ int scsi_bus_reset(struct udevice *dev);
  * Return: 0 if OK, -ve on error
  */
 int scsi_scan(bool verbose);
+
+/**
+ * scsi_scan_new() - Scan all SCSI controllers for new devices
+ *
+ * @verbose: true to show information about each device found
+ * Return: 0 if OK, -ve on error
+ */
+int scsi_scan_new(bool verbose);
 
 /**
  * scsi_scan_dev() - scan a SCSI bus and create devices

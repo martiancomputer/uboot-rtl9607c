@@ -24,6 +24,18 @@
 
 static struct legacy_img_hdr header;
 
+struct fit_region {
+	ulong load;
+	ulong size;
+	const char *name;
+};
+
+static bool fit_regions_overlap(const struct fit_region *a,
+				const struct fit_region *b)
+{
+	return a->load < b->load + b->size && b->load < a->load + a->size;
+}
+
 static int fit_estimate_hash_sig_size(struct image_tool_params *params, const char *fname)
 {
 	bool signing = IMAGE_ENABLE_SIGN &&
@@ -60,13 +72,11 @@ static int fit_estimate_hash_sig_size(struct image_tool_params *params, const ch
 	 * FDT by fit_image_process_verity().
 	 *
 	 * One could try to be more precise in the estimates by
-	 * looking at the "algo" property and, in the case of
-	 * configuration signatures, the sign-images property. Also,
-	 * when signing an already created FIT image, the hash nodes
-	 * already have properly sized value properties, so one could
-	 * also take pre-existence of "value" properties in hash nodes
-	 * into account. But this rather simple approach should work
-	 * well enough in practice.
+	 * looking at the "algo" property. Also, when signing an already
+	 * created FIT image, the hash nodes already have properly sized value
+	 * properties, so one could also take pre-existence of "value"
+	 * properties in hash nodes into account. But this rather simple
+	 * approach should work well enough in practice.
 	 */
 	for (depth = 0, noffset = fdt_next_node(fdt, 0, &depth);
 	     noffset >= 0 && depth > 0;
@@ -240,7 +250,7 @@ static int fdt_property_file(struct image_tool_params *params,
 		goto err;
 	}
 
-	ret = fdt_property_placeholder(fdt, "data", sbuf.st_size, &ptr);
+	ret = fdt_property_placeholder(fdt, name, sbuf.st_size, &ptr);
 	if (ret)
 		goto err;
 	ret = read(fd, ptr, sbuf.st_size);
@@ -803,6 +813,14 @@ static int fit_extract_data(struct image_tool_params *params, const char *fname)
 		data = fdt_getprop(fdt, node, FIT_DATA_PROP, &len);
 		if (!data)
 			continue;
+		if (fdt_getprop(fdt, node, FIT_IMAGE_DATA_PROP, NULL)) {
+			/*
+			 * This node shares another image's data, which gets
+			 * its own offset below; don't store a second copy
+			 */
+			len = 0;
+			continue;
+		}
 
 		ret = fit_copy_image_data(fdt, node, buf, buf_ptr, data, &len);
 		if (ret)
@@ -838,6 +856,44 @@ static int fit_extract_data(struct image_tool_params *params, const char *fname)
 
 	/* Increment 'buf_ptr' for the trailing image. */
 	buf_ptr += ALIGN(len, align_size);
+
+	/*
+	 * Images sharing another image's data (image-data) reference the
+	 * same region instead of storing a second copy
+	 */
+	fdt_for_each_subnode(node, fdt, images) {
+		const char *prop, *ref;
+		int target, offset, size;
+
+		ref = fdt_getprop(fdt, node, FIT_IMAGE_DATA_PROP, NULL);
+		if (!ref || !fdt_getprop(fdt, node, FIT_DATA_PROP, NULL))
+			continue;
+
+		prop = params->external_offset > 0 ? FIT_DATA_POSITION_PROP :
+			FIT_DATA_OFFSET_PROP;
+		target = fdt_subnode_offset(fdt, images, ref);
+		offset = target >= 0 ? fdtdec_get_int(fdt, target, prop, -1) : -1;
+		size = target >= 0 ?
+			fdtdec_get_int(fdt, target, FIT_DATA_SIZE_PROP, -1) : -1;
+		if (offset == -1 || size == -1) {
+			fprintf(stderr,
+				"Error: image '%s': no extracted data to share from image '%s'\n",
+				fdt_get_name(fdt, node, NULL), ref);
+			ret = -EINVAL;
+			goto err_munmap;
+		}
+
+		ret = fdt_delprop(fdt, node, FIT_DATA_PROP);
+		if (!ret)
+			ret = fdt_setprop_u32(fdt, node, prop, offset);
+		if (!ret)
+			ret = fdt_setprop_u32(fdt, node, FIT_DATA_SIZE_PROP,
+					      size);
+		if (ret) {
+			ret = -EINVAL;
+			goto err_munmap;
+		}
+	}
 
 	/* Pack the FDT and place the data after it */
 	fdt_pack(fdt);
@@ -895,6 +951,41 @@ err:
 	return ret;
 }
 
+/**
+ * fit_image_effective_data() - Get the data an image will carry once resolved
+ *
+ * Returns the image's own data or, for an image that shares another
+ * image's data through a not yet resolved image-data reference, the
+ * target's data. References that do not resolve are left alone here,
+ * since fit_resolve_image_data() rejects them right after the import.
+ *
+ * @fdt: FIT blob containing the image nodes
+ * @images: offset of the /images node
+ * @img: offset of the image node to look at
+ * @sizep: returns the length of the data on success
+ * Return: pointer to the data, or NULL if neither the image nor its
+ * image-data target carries any
+ */
+static const char *fit_image_effective_data(const void *fdt, int images,
+					    int img, int *sizep)
+{
+	const char *data, *ref;
+	int target;
+
+	data = fdt_getprop(fdt, img, FIT_DATA_PROP, sizep);
+	if (data)
+		return data;
+
+	ref = fdt_getprop(fdt, img, FIT_IMAGE_DATA_PROP, NULL);
+	if (!ref)
+		return NULL;
+	target = fdt_subnode_offset(fdt, images, ref);
+	if (target < 0)
+		return NULL;
+
+	return fdt_getprop(fdt, target, FIT_DATA_PROP, sizep);
+}
+
 static int fit_import_data(struct image_tool_params *params, const char *fname)
 {
 	void *fdt, *old_fdt;
@@ -905,6 +996,8 @@ static int fit_import_data(struct image_tool_params *params, const char *fname)
 	int images;
 	int confs;
 	int node;
+	struct fit_region *regions = NULL;
+	unsigned int regions_alloc = 0;
 
 	fd = mmap_fdt(params->cmdname, fname, 0, &old_fdt, &sbuf, false, false);
 	if (fd < 0)
@@ -940,30 +1033,65 @@ static int fit_import_data(struct image_tool_params *params, const char *fname)
 	     node >= 0;
 	     node = fdt_next_subnode(fdt, node)) {
 		const char *ext_data_prop = NULL;
-		void *data = NULL;
-		int buf_ptr;
-		int len;
+		uint64_t offset = 0;
+		u32 val;
+		u32 len;
+
+		/*
+		 * A source file must not combine image-data with external
+		 * data properties, which the producer fills in when it
+		 * resolves the reference. A resolved FIT legitimately carries
+		 * both, so this only applies when compiling a source file.
+		 */
+		if (params->datafile &&
+		    fdt_getprop(fdt, node, FIT_IMAGE_DATA_PROP, NULL) &&
+		    (fdt_getprop(fdt, node, FIT_DATA_OFFSET_PROP, NULL) ||
+		     fdt_getprop(fdt, node, FIT_DATA_POSITION_PROP, NULL) ||
+		     fdt_getprop(fdt, node, FIT_DATA_SIZE_PROP, NULL))) {
+			fprintf(stderr,
+				"Error: image '%s': image-data must not be combined with external data properties\n",
+				fdt_get_name(fdt, node, NULL));
+			ret = -EINVAL;
+			goto err_munmap;
+		}
 
 		/*
 		 * FIT_DATA_OFFSET_PROP and FIT_DATA_POSITION_PROP are never both present,
 		 *  but if they are, prefer FIT_DATA_OFFSET_PROP as it was there first
 		 */
-		buf_ptr = fdtdec_get_int(fdt, node, FIT_DATA_POSITION_PROP, -1);
-		if (buf_ptr != -1) {
+		if (!fit_image_get_data_position(fdt, node, &val)) {
 			ext_data_prop = FIT_DATA_POSITION_PROP;
-			data = old_fdt + buf_ptr;
+			offset = val;
 		}
-		buf_ptr = fdtdec_get_int(fdt, node, FIT_DATA_OFFSET_PROP, -1);
-		if (buf_ptr != -1) {
+		if (!fit_image_get_data_offset(fdt, node, &val)) {
 			ext_data_prop = FIT_DATA_OFFSET_PROP;
-			data = old_fdt + data_base + buf_ptr;
+			offset = data_base + (uint64_t)val;
 		}
-		len = fdtdec_get_int(fdt, node, FIT_DATA_SIZE_PROP, -1);
-		if (!data || len == -1)
+		if (!ext_data_prop || fit_image_get_data_size(fdt, node, &len))
 			continue;
+
+		/*
+		 * The offset and size come from the FIT itself, so make
+		 * sure the region lies within the mapped file before
+		 * reading it. An empty region reads nothing and may lie
+		 * past the end, as mkimage -E -p places it there when every
+		 * image is empty.
+		 */
+		if (len && (offset > (uint64_t)sbuf.st_size ||
+			    len > sbuf.st_size - offset)) {
+			fprintf(stderr,
+				"Error: image '%s': external data at file offset 0x%llx size 0x%x is outside the FIT file (size 0x%llx)\n",
+				fdt_get_name(fdt, node, NULL),
+				(unsigned long long)offset, len,
+				(unsigned long long)sbuf.st_size);
+			ret = -EINVAL;
+			goto err_munmap;
+		}
+
 		debug("Importing data size %x\n", len);
 
-		ret = fdt_setprop(fdt, node, FIT_DATA_PROP, data, len);
+		ret = fdt_setprop(fdt, node, FIT_DATA_PROP, old_fdt + offset,
+				  len);
 		if (ret) {
 			debug("%s: Failed to write property: %s\n", __func__,
 			      fdt_strerror(ret));
@@ -1009,6 +1137,7 @@ static int fit_import_data(struct image_tool_params *params, const char *fname)
 
 	fdt_for_each_subnode(node, fdt, confs) {
 		const char *conf_name = fdt_get_name(fdt, node, NULL);
+		unsigned int reg_count = 0;
 
 		for (int i = 0; i < ARRAY_SIZE(props); i++) {
 			int count = fdt_stringlist_count(fdt, node, props[i]);
@@ -1017,6 +1146,11 @@ static int fit_import_data(struct image_tool_params *params, const char *fname)
 				continue;
 
 			for (int j = 0; j < count; j++) {
+				const char *img_data;
+				ulong img_load;
+				int img_size;
+				unsigned int k;
+
 				const char *img_name =
 					fdt_stringlist_get(fdt, node, props[i], j, NULL);
 				if (!img_name || !*img_name)
@@ -1031,9 +1165,91 @@ static int fit_import_data(struct image_tool_params *params, const char *fname)
 					ret = FDT_ERR_NOTFOUND;
 					goto err_munmap;
 				}
+
+				/*
+				 * Collect the memory region the image is
+				 * loaded to. Images without a load address or
+				 * without data are never copied anywhere, so
+				 * they cannot conflict. An image-data
+				 * reference is resolved only after the
+				 * import, but the image ends up with the
+				 * target's data, so size its region from the
+				 * target.
+				 */
+				if (fit_image_get_load(fdt, img, &img_load))
+					continue;
+				img_data = fit_image_effective_data(fdt,
+						images, img, &img_size);
+				if (!img_data || img_size <= 0)
+					continue;
+
+				/*
+				 * A configuration may reference one image
+				 * through several properties, for example
+				 * both "firmware" and "loadables". Count
+				 * each image only once.
+				 */
+				for (k = 0; k < reg_count; k++) {
+					if (!strcmp(regions[k].name, img_name))
+						break;
+				}
+				if (k < reg_count)
+					continue;
+
+				if (reg_count == regions_alloc) {
+					struct fit_region *tmp;
+
+					regions_alloc = regions_alloc ?
+						regions_alloc * 2 : 8;
+					tmp = realloc(regions, regions_alloc *
+						      sizeof(*regions));
+					if (!tmp) {
+						fprintf(stderr,
+							"%s: Out of memory for %u load regions\n",
+							params->cmdname,
+							regions_alloc);
+						ret = -ENOMEM;
+						goto err_munmap;
+					}
+					regions = tmp;
+				}
+
+				regions[reg_count].load = img_load;
+				regions[reg_count].size = img_size;
+				regions[reg_count].name = img_name;
+				reg_count++;
+			}
+		}
+
+		/*
+		 * All images referenced by one configuration are loaded
+		 * together, so no two of them may claim overlapping memory
+		 * regions. Images sharing a load address across different
+		 * configurations are fine, since only one configuration is
+		 * selected at runtime.
+		 */
+		for (unsigned int i = 0; i < reg_count; i++) {
+			for (unsigned int j = i + 1; j < reg_count; j++) {
+				if (!fit_regions_overlap(&regions[i],
+							 &regions[j]))
+					continue;
+				fprintf(stderr,
+					"Error: configuration '%s' has overlapping load regions:\n"
+					"  - %s: [0x%lx - 0x%lx]\n"
+					"  - %s: [0x%lx - 0x%lx]\n",
+					conf_name,
+					regions[i].name, regions[i].load,
+					regions[i].load + regions[i].size,
+					regions[j].name, regions[j].load,
+					regions[j].load + regions[j].size);
+				ret = FDT_ERR_BADSTRUCTURE;
+				goto err_munmap;
 			}
 		}
 	}
+
+	free(regions);
+	regions = NULL;
 
 	munmap(old_fdt, sbuf.st_size);
 
@@ -1056,6 +1272,342 @@ static int fit_import_data(struct image_tool_params *params, const char *fname)
 	if (write(fd, fdt, new_size) != new_size) {
 		debug("%s: Failed to write external data to file %s\n",
 		      __func__, strerror(errno));
+		ret = -EIO;
+		goto err;
+	}
+
+	free(fdt);
+	close(fd);
+	return 0;
+
+err_munmap:
+	munmap(old_fdt, sbuf.st_size);
+err:
+	free(regions);
+	free(fdt);
+	close(fd);
+	return ret;
+}
+
+/**
+ * fit_props_equal() - Check whether a property is present and equal on
+ * two nodes
+ *
+ * @fdt: FIT blob containing both nodes
+ * @node_a: offset of the first node
+ * @node_b: offset of the second node
+ * @prop: name of the property to compare
+ * Return: true if @prop is present on both nodes with identical
+ * length and value, false otherwise
+ */
+static bool fit_props_equal(const void *fdt, int node_a, int node_b,
+			    const char *prop)
+{
+	const void *a, *b;
+	int len_a, len_b;
+
+	a = fdt_getprop(fdt, node_a, prop, &len_a);
+	b = fdt_getprop(fdt, node_b, prop, &len_b);
+
+	return a && b && len_a == len_b && !memcmp(a, b, len_a);
+}
+
+/**
+ * fit_check_shared_cipher() - Check cipher settings of images sharing data
+ *
+ * Two image nodes can only share binary data if their cipher settings
+ * produce identical ciphertext: either neither is encrypted, or both
+ * use the same algorithm, key and IV. The IV must be shared explicitly,
+ * through the same iv-name-hint or, when neither node uses a hint, the
+ * same iv value; anything else, including the independent random IV
+ * generated when a node provides no IV at all, would make the
+ * ciphertexts differ. A hint drives the encryption whenever it is
+ * present, so in that case the hints themselves have to match.
+ *
+ * The check covers two situations. In a source file the nodes are not
+ * yet encrypted and their cipher settings describe how they will be;
+ * matching settings then guarantee matching ciphertext. In a
+ * re-processed FIT both nodes already carry the shared ciphertext and
+ * record the plaintext length in data-size-unciphered, which therefore
+ * has to be equal as well.
+ *
+ * @fdt: FIT blob containing both image nodes
+ * @node: offset of the image node that carries the image-data reference
+ * @target: offset of the referenced image node
+ * @name: name of the referencing image, for error messages
+ * @ref: name of the referenced image, for error messages
+ * Return: 0 if the cipher settings allow sharing, -EINVAL if they do
+ * not
+ */
+static int fit_check_shared_cipher(const void *fdt, int node, int target,
+				   const char *name, const char *ref)
+{
+	int ncipher, tcipher;
+
+	ncipher = fdt_subnode_offset(fdt, node, FIT_CIPHER_NODENAME);
+	tcipher = fdt_subnode_offset(fdt, target, FIT_CIPHER_NODENAME);
+	if (ncipher < 0 && tcipher < 0)
+		return 0;
+
+	if ((ncipher < 0) != (tcipher < 0)) {
+		fprintf(stderr,
+			"Error: image '%s' shares data with image '%s' but only one of them is encrypted\n",
+			name, ref);
+		return -EINVAL;
+	}
+	if (!fit_props_equal(fdt, ncipher, tcipher, FIT_ALGO_PROP) ||
+	    !fit_props_equal(fdt, ncipher, tcipher, FIT_KEY_HINT)) {
+		fprintf(stderr,
+			"Error: image '%s' shares data with image '%s' but their cipher settings differ\n",
+			name, ref);
+		return -EINVAL;
+	}
+	if ((fdt_getprop(fdt, node, FIT_DATA_SIZE_UNCIPHERED_PROP, NULL) ||
+	     fdt_getprop(fdt, target, FIT_DATA_SIZE_UNCIPHERED_PROP, NULL)) &&
+	    !fit_props_equal(fdt, node, target, FIT_DATA_SIZE_UNCIPHERED_PROP)) {
+		fprintf(stderr,
+			"Error: image '%s' shares data with image '%s' but data-size-unciphered differs\n",
+			name, ref);
+		return -EINVAL;
+	}
+
+	if (fdt_getprop(fdt, ncipher, FIT_IV_HINT, NULL) ||
+	    fdt_getprop(fdt, tcipher, FIT_IV_HINT, NULL)) {
+		if (!fit_props_equal(fdt, ncipher, tcipher, FIT_IV_HINT)) {
+			fprintf(stderr,
+				"Error: image '%s' shares encrypted data with image '%s'; both must use the same iv-name-hint\n",
+				name, ref);
+			return -EINVAL;
+		}
+		return 0;
+	}
+	if (!fit_props_equal(fdt, ncipher, tcipher, FIT_IV_PROP)) {
+		fprintf(stderr,
+			"Error: image '%s' shares encrypted data with image '%s'; both must use the same iv-name-hint or iv\n",
+			name, ref);
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+/**
+ * fit_resolve_image_data() - Resolve image-data references between images
+ *
+ * An image node may carry an 'image-data' property naming another image
+ * node under /images whose binary data it shares. Copy the referenced
+ * node's data into the referencing node so that later steps (ciphering,
+ * hashing, signing and external-data extraction) see a normal image
+ * node. The property itself is retained in the FIT as a record of the
+ * sharing relationship.
+ *
+ * If the referencing node already has data (for example when mkimage
+ * re-processes a FIT it produced earlier), the data must match the
+ * target's data exactly; anything else means the FIT is malformed.
+ *
+ * This runs after fit_import_data() on purpose. A re-processed FIT
+ * with external data legitimately carries image-data next to
+ * data-offset and data-size, which is the resolved form the
+ * specification describes, so the combination cannot be rejected up
+ * front. The import turns both the plain and the shared case into
+ * inline data, and the byte comparison against the target then
+ * implements the specification's rule that a sharer whose data
+ * disagrees with its target is malformed. A source file, where the
+ * combination cannot be legitimate, is rejected by the import itself
+ * before any data is read; external data properties that the import
+ * did not consume are rejected here.
+ *
+ * @params: image tool parameters, used for the tool name in messages
+ * @fname: filename of the FIT to process
+ * Return: 0 on success, including when there is nothing to resolve,
+ * negative on error
+ */
+static int fit_resolve_image_data(struct image_tool_params *params,
+				  const char *fname)
+{
+	void *fdt = NULL, *old_fdt;
+	int new_size, size, extra;
+	int fd;
+	struct stat sbuf;
+	bool found = false;
+	int changed = 0;
+	int ret;
+	int images;
+	int node;
+
+	fd = mmap_fdt(params->cmdname, fname, 0, &old_fdt, &sbuf, false, false);
+	if (fd < 0)
+		return -EIO;
+
+	images = fdt_path_offset(old_fdt, FIT_IMAGES_PATH);
+	if (images < 0) {
+		debug("%s: Cannot find /images node: %d\n", __func__, images);
+		ret = -EINVAL;
+		goto err_munmap;
+	}
+
+	/*
+	 * Work out roughly how much larger the FIT will get, and skip the
+	 * rewrite in the common case of no references. References that do
+	 * not resolve are left for the loop below to report.
+	 */
+	extra = 0;
+	fdt_for_each_subnode(node, old_fdt, images) {
+		const char *ref;
+		int target, len;
+
+		ref = fdt_getprop(old_fdt, node, FIT_IMAGE_DATA_PROP, NULL);
+		if (!ref)
+			continue;
+		found = true;
+		target = fdt_subnode_offset(old_fdt, images, ref);
+		if (target >= 0 &&
+		    fdt_getprop(old_fdt, target, FIT_DATA_PROP, &len))
+			extra += len + 64;
+	}
+	if (!found) {
+		munmap(old_fdt, sbuf.st_size);
+		close(fd);
+		return 0;
+	}
+
+	/* Allocate space to hold the enlarged FIT */
+	size = sbuf.st_size + extra + 1024;
+	fdt = calloc(1, size);
+	if (!fdt) {
+		fprintf(stderr, "%s: Failed to allocate memory (%d bytes)\n",
+			__func__, size);
+		ret = -ENOMEM;
+		goto err_munmap;
+	}
+	ret = fdt_open_into(old_fdt, fdt, size);
+	if (ret) {
+		debug("%s: Failed to expand FIT: %s\n", __func__,
+		      fdt_strerror(ret));
+		ret = -EINVAL;
+		goto err_munmap;
+	}
+
+	images = fdt_path_offset(fdt, FIT_IMAGES_PATH);
+	fdt_for_each_subnode(node, fdt, images) {
+		const char *name = fdt_get_name(fdt, node, NULL);
+		const char *ref, *data, *tdata;
+		void *copy;
+		int target, len, tlen;
+
+		ref = fdt_getprop(fdt, node, FIT_IMAGE_DATA_PROP, NULL);
+		if (!ref)
+			continue;
+
+		target = fdt_subnode_offset(fdt, images, ref);
+		if (target < 0) {
+			fprintf(stderr,
+				"Error: image '%s': image-data references undefined image '%s'\n",
+				name, ref);
+			ret = -EINVAL;
+			goto err_munmap;
+		}
+		if (fdt_getprop(fdt, target, FIT_IMAGE_DATA_PROP, NULL)) {
+			fprintf(stderr,
+				"Error: image '%s': image-data target '%s' has an image-data property itself; chained references are not permitted\n",
+				name, ref);
+			ret = -EINVAL;
+			goto err_munmap;
+		}
+		tdata = fdt_getprop(fdt, target, FIT_DATA_PROP, &tlen);
+		if (!tdata) {
+			fprintf(stderr,
+				"Error: image '%s': image-data target '%s' has no data\n",
+				name, ref);
+			ret = -EINVAL;
+			goto err_munmap;
+		}
+
+		ret = fit_check_shared_cipher(fdt, node, target, name, ref);
+		if (ret)
+			goto err_munmap;
+
+		data = fdt_getprop(fdt, node, FIT_DATA_PROP, &len);
+		if (data) {
+			if (len != tlen || memcmp(data, tdata, len)) {
+				fprintf(stderr,
+					"Error: image '%s': data does not match image-data target '%s'\n",
+					name, ref);
+				ret = -EINVAL;
+				goto err_munmap;
+			}
+			/* Already resolved */
+			continue;
+		}
+		/*
+		 * A source file mixing image-data with a complete external
+		 * data reference was rejected before the import, and the
+		 * import consumed any complete reference of a re-processed
+		 * FIT, so what is left here is a partial form the import
+		 * refused, for example data-size without an offset.
+		 */
+		if (fdt_getprop(fdt, node, FIT_DATA_OFFSET_PROP, NULL) ||
+		    fdt_getprop(fdt, node, FIT_DATA_POSITION_PROP, NULL) ||
+		    fdt_getprop(fdt, node, FIT_DATA_SIZE_PROP, NULL)) {
+			fprintf(stderr,
+				"Error: image '%s': image-data must not be combined with external data properties\n",
+				name);
+			ret = -EINVAL;
+			goto err_munmap;
+		}
+
+		/*
+		 * Copy via a temporary buffer since fdt_setprop() moves the
+		 * tree, including the target's data, while it works
+		 */
+		copy = malloc(tlen);
+		if (!copy) {
+			fprintf(stderr,
+				"%s: Failed to allocate memory (%d bytes)\n",
+				__func__, tlen);
+			ret = -ENOMEM;
+			goto err_munmap;
+		}
+		memcpy(copy, tdata, tlen);
+		ret = fdt_setprop(fdt, node, FIT_DATA_PROP, copy, tlen);
+		free(copy);
+		if (ret) {
+			debug("%s: Failed to write property: %s\n", __func__,
+			      fdt_strerror(ret));
+			ret = -EINVAL;
+			goto err_munmap;
+		}
+		changed++;
+		debug("Resolved image-data of '%s' from '%s', size %x\n",
+		      name, ref, tlen);
+	}
+
+	munmap(old_fdt, sbuf.st_size);
+
+	/* Close the old fd so we can re-use it. */
+	close(fd);
+
+	/* All references were already resolved, leave the file as it is */
+	if (!changed) {
+		free(fdt);
+		return 0;
+	}
+
+	fdt_pack(fdt);
+
+	new_size = fdt_totalsize(fdt);
+	debug("Size expanded from %x to %x\n", (int)sbuf.st_size, new_size);
+
+	fd = open(fname, O_RDWR | O_CREAT | O_TRUNC | O_BINARY, 0666);
+	if (fd < 0) {
+		fprintf(stderr, "%s: Can't open %s: %s\n",
+			params->cmdname, fname, strerror(errno));
+		ret = -EIO;
+		goto err;
+	}
+	if (write(fd, fdt, new_size) != new_size) {
+		debug("%s: Failed to write FIT to file %s\n", __func__,
+		      strerror(errno));
 		ret = -EIO;
 		goto err;
 	}
@@ -1119,8 +1671,10 @@ static int fit_handle_file(struct image_tool_params *params)
 			 MKIMAGE_DTC, params->dtc, tmpfile, params->datafile);
 		debug("Trying to execute \"%s\"\n", cmd);
 	} else {
-		snprintf(cmd, sizeof(cmd), "cp \"%s\" \"%s\"",
-			 params->imagefile, tmpfile);
+		/* Copy the image in process: mkimage must not need a shell. */
+		if (copyfile(params->imagefile, tmpfile) < 0)
+			goto err_system;
+		*cmd = '\0';
 	}
 	if (strlen(cmd) >= MKIMAGE_MAX_DTC_CMDLINE_LEN - 1) {
 		fprintf(stderr, "WARNING: command-line for FIT creation might be truncated and will probably fail.\n");
@@ -1134,6 +1688,11 @@ static int fit_handle_file(struct image_tool_params *params)
 
 	/* Move the data so it is internal to the FIT, if needed */
 	ret = fit_import_data(params, tmpfile);
+	if (ret)
+		goto err_system;
+
+	/* Resolve image-data references between images, if any */
+	ret = fit_resolve_image_data(params, tmpfile);
 	if (ret)
 		goto err_system;
 

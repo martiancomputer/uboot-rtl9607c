@@ -59,7 +59,7 @@ Patch Series
 
 Patch series for a specific subject are welcome but they should be constrained
 to a single topic with a cover letter outlining the intention of the series.
-Each patch within the series should cover a single change, be self contained,
+Each patch within the series should cover a single change, be self-contained,
 not break the build or cause a regression.
 
 Generally bug fixes for existing bugs should be at the beginning of the
@@ -70,14 +70,16 @@ to review previous versions of the series and incorporate all the review
 feedback before sending a new version. A week between larger patch sets is
 considered as reasonable amount of time.
 
+Additional tips can be found in :doc:`develop/sending_patches`.
+
 Development Branches
 --------------------
 
-The U-Boot developers use two main branches for developing the code. The master
-branch is used for the current development cycle, while there is also a next
-branch intended to land changes for the next release early to enable wider
-testing of larger code changes. The next branch is merged to master shortly
-after the tagging of a new major release.
+The U-Boot developers use two primary branches for developing the code. The
+``main`` branch is used for the current development cycle, while there is also a
+``next`` branch intended to land changes for the next release early to enable
+wider testing of larger code changes. The ``next`` branch is merged to ``main``
+shortly after the tagging of a new major release.
 
 Similar to Linux there is a three week merge window post release after which a
 release candidate is tagged. There's typically a new release candidate every

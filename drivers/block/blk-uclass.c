@@ -40,7 +40,7 @@ static struct {
 	{ UCLASS_MTD, "ubi" },
 };
 
-static enum uclass_id uclass_name_to_iftype(const char *uclass_idname)
+enum uclass_id blk_get_uclass_id(const char *uclass_idname)
 {
 	int i;
 
@@ -115,7 +115,7 @@ struct blk_desc *blk_get_devnum_by_uclass_idname(const char *uclass_idname, int 
 	struct uclass *uc;
 	int ret;
 
-	type = uclass_name_to_iftype(uclass_idname);
+	type = blk_get_uclass_id(uclass_idname);
 	if (type == UCLASS_INVALID) {
 		debug("%s: Unknown interface type '%s'\n", __func__,
 		      uclass_idname);
@@ -439,7 +439,7 @@ long blk_read(struct udevice *dev, lbaint_t start, lbaint_t blkcnt, void *buf)
 		return -ENOSYS;
 
 	if (blkcache_read(desc->uclass_id, desc->devnum,
-			  start, blkcnt, desc->blksz, buf))
+			  desc->hwpart, start, blkcnt, desc->blksz, buf))
 		return blkcnt;
 
 	if (IS_ENABLED(CONFIG_BOUNCE_BUFFER) && desc->bb) {
@@ -461,8 +461,8 @@ long blk_read(struct udevice *dev, lbaint_t start, lbaint_t blkcnt, void *buf)
 	}
 
 	if (blks_read == blkcnt)
-		blkcache_fill(desc->uclass_id, desc->devnum, start, blkcnt,
-			      desc->blksz, buf);
+		blkcache_fill(desc->uclass_id, desc->devnum, desc->hwpart,
+			      start, blkcnt, desc->blksz, buf);
 
 	return blks_read;
 }
@@ -841,9 +841,22 @@ static int blk_post_probe(struct udevice *dev)
 	return 0;
 }
 
+static int blk_pre_remove(struct udevice *dev)
+{
+	if (!CONFIG_IS_ENABLED(PARTITIONS) || !blk_enabled())
+		return 0;
+
+	/*
+	 * The partition devices are bound in blk_post_probe(), so unbind them
+	 * here. Otherwise the next probe adds a second set of them.
+	 */
+	return device_chld_unbind(dev, DM_DRIVER_GET(blk_partition));
+}
+
 UCLASS_DRIVER(blk) = {
 	.id		= UCLASS_BLK,
 	.name		= "blk",
 	.post_probe	= blk_post_probe,
+	.pre_remove	= blk_pre_remove,
 	.per_device_plat_auto	= sizeof(struct blk_desc),
 };
