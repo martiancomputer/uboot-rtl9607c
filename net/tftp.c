@@ -155,6 +155,7 @@ static char tftp_filename[MAX_LEN];
 static unsigned short tftp_block_size = TFTP_BLOCK_SIZE;
 static unsigned short tftp_block_size_option = CONFIG_TFTP_BLOCKSIZE;
 static unsigned short tftp_window_size_option = TFTP_WINDOWSIZE;
+static bool tftp_quiet;
 
 static inline int store_block(int block, uchar *src, unsigned int len)
 {
@@ -227,6 +228,9 @@ static void tftp_timeout_handler(void);
 static void show_block_marker(void)
 {
 	ulong pos;
+
+	if (tftp_quiet)
+		return;
 
 #ifdef CONFIG_TFTP_TSIZE
 	if (tftp_tsize) {
@@ -777,6 +781,8 @@ void tftp_start(enum proto_t protocol)
 {
 	__maybe_unused char *ep;             /* Environment pointer */
 
+	tftp_quiet = env_get_yesno("tftpquiet") == 1;
+
 	if (saved_tftp_block_size_option) {
 		tftp_block_size_option = saved_tftp_block_size_option;
 		saved_tftp_block_size_option = 0;
@@ -970,6 +976,7 @@ void tftp_start_server(void)
 
 	timeout_count_max = tftp_timeout_count_max;
 	timeout_count = 0;
+	tftp_quiet = env_get_yesno("tftpquiet") == 1;
 	timeout_ms = TIMEOUT;
 	net_set_timeout_handler(timeout_ms, tftp_timeout_handler);
 

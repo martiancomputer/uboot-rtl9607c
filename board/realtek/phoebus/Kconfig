@@ -9,4 +9,12 @@ config SYS_VENDOR
 config SYS_CONFIG_NAME
 	default "phoebus"
 
+config PHOEBUS_GMAC_RX_DESCRIPTORS
+	int "LUNA GMAC receive descriptors"
+	range 32 128
+	default 32
+	help
+	  The diagnostic 128-descriptor ring adds about 146 KiB compared
+	  with the 32-descriptor baseline. Use powers of two.
+
 endif

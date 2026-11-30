@@ -11,7 +11,7 @@
 #define GMAC 0xb8012000
 #define SWITCH 0xbb000000
 #define SOC_READY 0xb8000044
-#define RX_COUNT 32
+#define RX_COUNT CONFIG_PHOEBUS_GMAC_RX_DESCRIPTORS
 #define TX_COUNT 2
 #define BUFFER_SIZE 1536
 #define RX_SHIFT 2
@@ -48,6 +48,7 @@ struct luna_priv {
 	volatile struct luna_dma *dma;
 	unsigned int rx, tx;
 	bool borrowed;
+	u32 received, malformed, rx_status;
 };
 
 static int luna_switch_up(void)
@@ -81,6 +82,12 @@ static int luna_switch_up(void)
 
 static void luna_stop(struct udevice *dev)
 {
+	struct luna_priv *priv = dev_get_priv(dev);
+
+	if (priv->received || priv->malformed)
+		printf("GMAC RX %u malformed %u status 0x%04x\n",
+		       priv->received, priv->malformed, priv->rx_status);
+	priv->received = priv->malformed = priv->rx_status = 0;
 	*MAC32(0x1434) = 0;
 	*MAC32(0x1438) = 0;
 	*MAC16(0x3c) = 0;
@@ -95,6 +102,7 @@ static int luna_start(struct udevice *dev)
 	u8 reset;
 	int error;
 
+	BUILD_BUG_ON(RX_COUNT & (RX_COUNT - 1));
 	luna_stop(dev);
 	*MAC8(0x3b) = 1;
 	error = read_poll_timeout(__raw_readb, reset, !(reset & 1),
@@ -191,15 +199,18 @@ static int luna_recv(struct udevice *dev, int flags, uchar **packet)
 	u32 status = priv->dma->rx[priv->rx].status;
 	unsigned int length = status & 0xfff;
 
+	priv->rx_status |= *MAC16(0x3e);
 	if (priv->borrowed || (status & OWN))
 		return -EAGAIN;
 	if (length < 18 || length > BUFFER_SIZE - RX_SHIFT ||
 	    (status & (FIRST | LAST)) != (FIRST | LAST)) {
+		priv->malformed++;
 		luna_release(priv);
 		return -EAGAIN;
 	}
 	sync();
 	priv->borrowed = true;
+	priv->received++;
 	*packet = (uchar *)priv->dma->rxbuf[priv->rx] + RX_SHIFT;
 	return length - 4;
 }
