@@ -7,9 +7,15 @@
 #define CFG_SYS_INIT_SP_OFFSET	0x00400000
 
 #ifdef CONFIG_RTL9607C_STOCK_BOOT
+#ifdef CONFIG_RTL9607C_SCOPED_WRITE
+#define RTL9607C_MTD_POLICY \
+	"mtdparts=spinand:1M(boot),1M(env),51M(ubi_device)," \
+	"51M(ubi_device_1),8M(userconfig),8M(tp_data),4M(paniclog),4M(defaults)"
+#else
 #define RTL9607C_MTD_POLICY \
 	"mtdparts=spinand:1M(boot)ro,1M(env),51M(ubi_device)ro," \
 	"51M(ubi_device_1)ro,8M(userconfig)ro,8M(tp_data)ro,4M(paniclog)ro,4M(defaults)ro"
+#endif
 #define CFG_EXTRA_ENV_SETTINGS \
 	"tp_boot_idx=0\0" \
 	"bootargs=console=ttyS0,115200\0" \
