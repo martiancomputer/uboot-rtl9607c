@@ -15,7 +15,7 @@
 #undef crc32
 
 #define STOCK_LOAD 0x84000000UL
-#define STOCK_IMAGE_MAX 0x1000000UL
+#define STOCK_IMAGE_MAX 0x4000000UL
 #define STOCK_MTDPARTS "mtdparts=spinand:1M(boot),1M(env),51M(ubi_device)," \
 	"51M(ubi_device_1),8M(userconfig),8M(tp_data),4M(paniclog),4M(defaults)"
 
