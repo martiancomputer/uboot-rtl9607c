@@ -21,6 +21,60 @@
 		reg = <0xb8012000 0x2000>;
 	};
 
+	spinand@b801a400 {
+		compatible = "realtek,rtl9607c-spinand-ro";
+		reg = <0xb801a400 0x44>, <0xb801a600 0x1c>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+			partition@0 { label = "boot"; reg = <0 0x100000>;
+#ifndef CONFIG_RTL9607C_SCOPED_WRITE
+read-only;
+#endif
+};
+			partition@100000 {
+				label = "env"; reg = <0x100000 0x100000>;
+#ifndef CONFIG_RTL9607C_ENV_WRITE
+				#ifndef CONFIG_RTL9607C_SCOPED_WRITE
+read-only;
+#endif
+#endif
+			};
+			partition@200000 { label = "ubi_device"; reg = <0x200000 0x3300000>;
+#ifndef CONFIG_RTL9607C_SCOPED_WRITE
+read-only;
+#endif
+};
+			partition@3500000 { label = "ubi_device_1"; reg = <0x3500000 0x3300000>;
+#ifndef CONFIG_RTL9607C_SCOPED_WRITE
+read-only;
+#endif
+};
+			partition@6800000 { label = "userconfig"; reg = <0x6800000 0x800000>;
+#ifndef CONFIG_RTL9607C_SCOPED_WRITE
+read-only;
+#endif
+};
+			partition@7000000 { label = "tp_data"; reg = <0x7000000 0x800000>;
+#ifndef CONFIG_RTL9607C_SCOPED_WRITE
+read-only;
+#endif
+};
+			partition@7800000 { label = "paniclog"; reg = <0x7800000 0x400000>;
+#ifndef CONFIG_RTL9607C_SCOPED_WRITE
+read-only;
+#endif
+};
+			partition@7c00000 { label = "defaults"; reg = <0x7c00000 0x400000>;
+#ifndef CONFIG_RTL9607C_SCOPED_WRITE
+read-only;
+#endif
+};
+		};
+	};
+
 	uart0: serial@b8002000 {
 		compatible = "ns16550a";
 		reg = <0xb8002000 0x100>;

@@ -17,4 +17,19 @@ config PHOEBUS_GMAC_RX_DESCRIPTORS
 	  The diagnostic 128-descriptor ring adds about 146 KiB compared
 	  with the 32-descriptor baseline. Use powers of two.
 
+config RTL9607C_STARTUP_TRACE
+	bool "RTL9607C early UART startup markers"
+	default n
+	help
+	  Emit bounded diagnostic markers on the inherited UART during startup.
+	  Keep disabled in update candidates; enable only for early boot debugging.
+
+config RTL9607C_STOCK_BOOT
+	bool "Read-only stock firmware boot commands"
+	depends on RTL9607C_SPINAND_RO && CMD_UBI && CMD_BOOTM
+	help
+	  Validate the stock environment CRC, select its active slot and read
+	  the UBI kernel without running stored scripts or changing slot metadata.
+	  stockload validates without booting; stockboot then enters the kernel.
+
 endif

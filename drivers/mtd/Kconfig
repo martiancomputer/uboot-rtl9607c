@@ -20,6 +20,32 @@ config DM_MTD
 	  flash, RAM and similar chips, often used for solid state file
 	  systems on embedded devices.
 
+config RTL9607C_SPINAND_RO
+	bool "RTL9607C stock-layout SPI-NAND reader"
+	depends on DM_MTD && TARGET_PHOEBUS_RAM
+	select MTD_PARTITIONS
+	help
+	  Read the stock ESMT SPI-NAND using the RTL9607C controller and BCH6
+	  engine. All partitions are read-only; program, erase, write-enable
+	  and persistent bad-block table updates are not implemented.
+
+config RTL9607C_ENV_WRITE
+	bool "Allow RTL9607C environment-partition maintenance"
+	depends on RTL9607C_SPINAND_RO && ENV_IS_IN_MTD
+	help
+	  Add BCH6 page programming and block erase restricted in the controller
+	  driver to physical [0x100000,0x200000), the dedicated environment.
+	  Every other partition and every out-of-range request stays read-only.
+	  Enabling this does not automatically save or erase anything.
+
+config RTL9607C_SCOPED_WRITE
+	bool "Allow NAND maintenance outside the preloader"
+	depends on RTL9607C_ENV_WRITE
+	help
+	  Permit page programming and erase in physical [0x40000,0x8000000).
+	  The first 256 KiB containing Bismarck remains protected by the
+	  controller driver, including accesses through the whole-chip MTD.
+
 config MTD_NOR_FLASH
 	bool "Enable parallel NOR flash support"
 	help

@@ -123,7 +123,7 @@ ENTRY(_start)
 	.org 0x500
 #endif
 
-#ifdef CONFIG_TARGET_PHOEBUS_RAM
+#ifdef CONFIG_RTL9607C_STARTUP_TRACE
 	/* Diagnostic byte on the inherited UART, without changing its setup. */
 	.macro phoebus_mark byte
 	lui	t5, 0xb800
@@ -146,7 +146,7 @@ ENTRY(_start)
 #endif
 
 reset:
-#ifdef CONFIG_TARGET_PHOEBUS_RAM
+#ifdef CONFIG_RTL9607C_STARTUP_TRACE
 	phoebus_mark 0x41
 #endif
 	mtc0	zero, CP0_COUNT	# clear cp0 count for most accurate boot timing
@@ -177,7 +177,7 @@ reset:
 
 	/* Init CP0 Status */
 4:
-#ifdef CONFIG_TARGET_PHOEBUS_RAM
+#ifdef CONFIG_RTL9607C_STARTUP_TRACE
 	phoebus_mark 0x42
 #endif
 	mfc0	t0, CP0_STATUS
@@ -220,7 +220,7 @@ wr_legacy:
 	mtc0	zero, CP0_WATCHHI
 
 wr_done:
-#ifdef CONFIG_TARGET_PHOEBUS_RAM
+#ifdef CONFIG_RTL9607C_STARTUP_TRACE
 	phoebus_mark 0x43
 #endif
 	/* Clear WP, IV and SW interrupts */
@@ -303,7 +303,7 @@ wr_done:
 # endif
 #endif
 
-#ifdef CONFIG_TARGET_PHOEBUS_RAM
+#ifdef CONFIG_RTL9607C_STARTUP_TRACE
 	phoebus_mark 0x44
 #endif
 	move	a0, zero		# a0 <-- boot_flags = 0

@@ -475,6 +475,8 @@ static void tftp_handler(uchar *pkt, unsigned dest, struct in_addr sip,
 		break;
 
 	case TFTP_ACK:
+		if (len < 2)
+			return;
 #ifdef CMD_TFTPPUT
 		if (tftp_put_active) {
 			timeout_count = 0;
@@ -522,6 +524,12 @@ static void tftp_handler(uchar *pkt, unsigned dest, struct in_addr sip,
 
 	case TFTP_OACK: {
 		bool first_oack = tftp_state == STATE_SEND_RRQ;
+		unsigned int seen = 0;
+
+		/* Options cannot renegotiate block layout after data was stored. */
+		if (tftp_state != STATE_SEND_RRQ && tftp_state != STATE_SEND_WRQ &&
+		    tftp_state != STATE_OACK)
+			return;
 
 		/*
 		 * RFC 2347 makes every option name and value a NUL terminated
@@ -550,6 +558,8 @@ static void tftp_handler(uchar *pkt, unsigned dest, struct in_addr sip,
 			bool window = !strcasecmp(name, "windowsize");
 			bool size = IS_ENABLED(CONFIG_TFTP_TSIZE) &&
 				    !strcasecmp(name, "tsize");
+			unsigned int option = blocksize ? 1 : timeout ? 2 :
+					      window ? 4 : size ? 8 : 0;
 
 			i += strlen(name) + 1;
 			if (!*name || i == len)
@@ -558,6 +568,9 @@ static void tftp_handler(uchar *pkt, unsigned dest, struct in_addr sip,
 			i += strlen(value) + 1;
 			if (!blocksize && !timeout && !window && !size)
 				continue;
+			if (seen & option)
+				goto invalid_oack;
+			seen |= option;
 			if (!*value)
 				goto invalid_oack;
 			for (; *value; value++) {
@@ -614,6 +627,8 @@ invalid_oack:
 		if (len < 2)
 			return;
 		len -= 2;
+		if (len > tftp_block_size)
+			return;
 
 		if (ntohs(*(__be16 *)pkt) != (ushort)(tftp_cur_block + 1)) {
 			debug("Received unexpected block: %d, expected: %d\n",
@@ -700,6 +715,9 @@ invalid_oack:
 		break;
 
 	case TFTP_ERROR:
+		/* The error code needs two bytes and its message a final NUL. */
+		if (len < 3 || pkt[len - 1] != '\0')
+			return;
 		printf("\nTFTP error: '%s' (%d)\n",
 		       pkt + 2, ntohs(*(__be16 *)pkt));
 

@@ -101,6 +101,13 @@ err_cert:
 static int rsa_engine_get_pub_key(const char *keydir, const char *name,
 				  ENGINE *engine, EVP_PKEY **evpp)
 {
+#if OPENSSL_VERSION_NUMBER >= 0x40000000L
+	(void)keydir;
+	(void)name;
+	(void)engine;
+	*evpp = NULL;
+	return -EOPNOTSUPP;
+#else
 	const char *engine_id;
 	char key_id[1024];
 	EVP_PKEY *key = NULL;
@@ -156,6 +163,7 @@ static int rsa_engine_get_pub_key(const char *keydir, const char *name,
 	*evpp = key;
 
 	return 0;
+#endif
 }
 
 /**
@@ -230,6 +238,13 @@ static int rsa_engine_get_priv_key(const char *keydir, const char *name,
 				   const char *keyfile,
 				   ENGINE *engine, EVP_PKEY **evpp)
 {
+#if OPENSSL_VERSION_NUMBER >= 0x40000000L
+	(void)keydir;
+	(void)name;
+	(void)engine;
+	*evpp = NULL;
+	return -EOPNOTSUPP;
+#else
 	const char *engine_id;
 	char key_id[1024];
 	EVP_PKEY *key = NULL;
@@ -292,6 +307,7 @@ static int rsa_engine_get_priv_key(const char *keydir, const char *name,
 	*evpp = key;
 
 	return 0;
+#endif
 }
 
 /**
@@ -327,6 +343,12 @@ static int rsa_init(void)
 
 static int rsa_engine_init(const char *engine_id, ENGINE **pe)
 {
+#if OPENSSL_VERSION_NUMBER >= 0x40000000L
+	(void)engine_id;
+	*pe = NULL;
+	fprintf(stderr, "OpenSSL ENGINE support is unavailable with OpenSSL 4\n");
+	return -EOPNOTSUPP;
+#else
 	const char *key_pass;
 	ENGINE *e;
 	int ret;
@@ -371,14 +393,19 @@ err_set_rsa:
 err_engine_init:
 	ENGINE_free(e);
 	return ret;
+#endif
 }
 
 static void rsa_engine_remove(ENGINE *e)
 {
+#if OPENSSL_VERSION_NUMBER >= 0x40000000L
+	(void)e;
+#else
 	if (e) {
 		ENGINE_finish(e);
 		ENGINE_free(e);
 	}
+#endif
 }
 
 static int rsa_sign_with_key(EVP_PKEY *pkey, struct padding_algo *padding_algo,

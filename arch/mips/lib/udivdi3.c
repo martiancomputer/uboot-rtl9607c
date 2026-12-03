@@ -4,14 +4,15 @@
 
 #if BITS_PER_LONG == 32
 
-#include <div64.h>
+#include <linux/math64.h>
 
-long long __udivdi3(long long u, word_type b)
+/* GCC's DI-mode division ABI passes a full-width divisor. On big-endian
+ * o32 its high word occupies a2; treating it as word_type divided by that
+ * high word, including zero for every divisor below 2^32.
+ */
+unsigned long long __udivdi3(unsigned long long u, unsigned long long b)
 {
-	long long ret = u;
-
-	__div64_32(&ret, b);
-	return ret;
+	return div64_u64(u, b);
 }
 
 #endif /* BITS_PER_LONG == 32 */

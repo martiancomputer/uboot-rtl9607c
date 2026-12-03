@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0+
-/* Polled LUNA GMAC for a RAM handoff after stock PHY calibration. */
+/* Polled LUNA GMAC; tested after direct Bismarck and stock U-Boot handoff. */
 #include <cpu_func.h>
 #include <dm.h>
 #include <net.h>
@@ -75,6 +75,11 @@ static int luna_switch_up(void)
 		*SW(0) = 0x1140;
 		*SW(4) = 0x60a400 | (port << 16);
 	}
+	/* The final MDIO transaction has no following iteration to wait for it. */
+	error = read_poll_timeout(__raw_readl, value, !(value & BIT(16)),
+				  10, 100000, SW(0x8));
+	if (error)
+		return error;
 	*SW(0x114) = 1;
 	*(volatile u32 *)SOC_READY |= BIT(0);
 	return 0;

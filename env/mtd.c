@@ -13,282 +13,251 @@
 
 DECLARE_GLOBAL_DATA_PTR;
 
+/* Every offset below is relative to the configured MTD device/partition. */
 static int setup_mtd_device(struct mtd_info **mtd_env)
 {
 	struct mtd_info *mtd;
+	int ret;
 
-	mtd_probe_devices();
-
+	*mtd_env = NULL;
+	ret = mtd_probe_devices();
+	if (ret)
+		return ret;
 	mtd = get_mtd_device_nm(CONFIG_ENV_MTD_DEV);
-	if (IS_ERR_OR_NULL(mtd)) {
-		env_set_default("get_mtd_device_nm() failed", 0);
-		return mtd ? PTR_ERR(mtd) : -EINVAL;
-	}
-
+	if (IS_ERR_OR_NULL(mtd))
+		return mtd ? PTR_ERR(mtd) : -ENODEV;
 	*mtd_env = mtd;
+	return 0;
+}
 
+struct env_mtd_layout {
+	loff_t *blocks;
+	size_t span;
+	size_t count;
+};
+
+static int env_mtd_layout(struct mtd_info *mtd, struct env_mtd_layout *map)
+{
+	u64 span, pos;
+	size_t found = 0;
+	int ret;
+
+	memset(map, 0, sizeof(*map));
+	if (!mtd->writesize || !mtd->erasesize ||
+	    mtd->erasesize % mtd->writesize ||
+	    CONFIG_ENV_OFFSET % mtd->erasesize || !CONFIG_ENV_SIZE)
+		return -EINVAL;
+	span = DIV_ROUND_UP_ULL((u64)CONFIG_ENV_SIZE, mtd->erasesize) * mtd->erasesize;
+	if ((u64)CONFIG_ENV_OFFSET > mtd->size ||
+	    span > mtd->size - CONFIG_ENV_OFFSET || span > SIZE_MAX)
+		return -ENOSPC;
+	map->span = span;
+	map->count = span / mtd->erasesize;
+	if (map->count > SIZE_MAX / sizeof(*map->blocks))
+		return -EOVERFLOW;
+	map->blocks = calloc(map->count, sizeof(*map->blocks));
+	if (!map->blocks)
+		return -ENOMEM;
+	/* Preflight the complete mapping before any erase/program operation. */
+	for (pos = CONFIG_ENV_OFFSET; found < map->count &&
+	     pos <= mtd->size - mtd->erasesize; pos += mtd->erasesize) {
+		ret = mtd_block_isbad(mtd, pos);
+		if (ret < 0)
+			goto fail;
+		if (!ret)
+			map->blocks[found++] = pos;
+	}
+	if (found == map->count)
+		return 0;
+	ret = -ENOSPC;
+fail:
+	free(map->blocks);
+	map->blocks = NULL;
+	return ret;
+}
+
+static int env_mtd_read(struct mtd_info *mtd, const struct env_mtd_layout *map,
+			size_t logical, size_t len, void *data)
+{
+	u8 *p = data;
+
+	if (logical > map->span || len > map->span - logical)
+		return -EINVAL;
+	while (len) {
+		size_t block = logical / mtd->erasesize;
+		size_t within = logical % mtd->erasesize;
+		size_t got = 0;
+		size_t chunk = min_t(size_t, len, mtd->writesize);
+		int ret;
+
+		chunk = min_t(size_t, chunk, mtd->erasesize - within);
+		ret = mtd_read(mtd, map->blocks[block] + within, chunk, &got, p);
+		if (ret && !mtd_is_bitflip(ret))
+			return ret < 0 ? ret : -EIO;
+		if (!got || got > chunk)
+			return -EIO;
+		/* Positive short reads advance safely; a zero read never loops. */
+		p += got;
+		logical += got;
+		len -= got;
+	}
+	return 0;
+}
+
+static int env_mtd_store(struct mtd_info *mtd, const struct env_mtd_layout *map,
+			 const u8 *data)
+{
+	size_t i, logical = 0;
+
+	if (!(mtd->flags & MTD_WRITEABLE))
+		return -EROFS;
+	for (i = 0; i < map->count; i++) {
+		struct erase_info ei = { .mtd = mtd, .addr = map->blocks[i],
+					 .len = mtd->erasesize };
+		size_t within;
+		int ret = mtd_erase(mtd, &ei);
+
+		if (ret)
+			return ret;
+		if (!data)
+			continue;
+		for (within = 0; within < mtd->erasesize; within += mtd->writesize) {
+			size_t wrote = 0;
+
+			ret = mtd_write(mtd, map->blocks[i] + within, mtd->writesize,
+					&wrote, data + logical);
+			if (ret || wrote != mtd->writesize)
+				return ret ? ret : -EIO;
+			logical += wrote;
+		}
+	}
 	return 0;
 }
 
 static int env_mtd_save(void)
 {
-	char *saved_buf = NULL, *write_buf, *tmp;
-	struct erase_info ei = { };
-	struct mtd_info *mtd_env;
-	u32 sect_size, sect_num;
-	size_t ret_len = 0;
-	u32 write_size;
-	env_t env_new;
-	int remaining;
-	u32 offset;
-	int ret;
+	struct mtd_info *mtd = NULL;
+	struct env_mtd_layout map = { };
+	u8 *buf = NULL, *check = NULL;
+	size_t off;
+	int ret = setup_mtd_device(&mtd);
 
-	ret = setup_mtd_device(&mtd_env);
 	if (ret)
-		return ret;
-
-	sect_size = mtd_env->erasesize;
-
-	/* Is the sector larger than the env (i.e. embedded) */
-	if (sect_size > CONFIG_ENV_SIZE) {
-		saved_buf = malloc(sect_size);
-		if (!saved_buf) {
-			ret = -ENOMEM;
-			goto done;
-		}
-
-		offset = CONFIG_ENV_OFFSET;
-		remaining = sect_size;
-		tmp = saved_buf;
-
-		while (remaining) {
-			/* Skip the block if it is bad */
-			if (!(offset % sect_size) &&
-			    mtd_block_isbad(mtd_env, offset)) {
-				offset += sect_size;
-				continue;
-			}
-
-			ret = mtd_read(mtd_env, offset, mtd_env->writesize,
-				       &ret_len, tmp);
-			if (ret)
-				goto done;
-
-			tmp += ret_len;
-			offset += ret_len;
-			remaining -= ret_len;
-		}
+		goto out;
+	if (!(mtd->flags & MTD_WRITEABLE)) {
+		ret = -EROFS;
+		goto out;
 	}
-
-	ret = env_export(&env_new);
+	ret = env_mtd_layout(mtd, &map);
 	if (ret)
-		goto done;
-
-	sect_num = DIV_ROUND_UP(CONFIG_ENV_SIZE, sect_size);
-
-	ei.mtd = mtd_env;
-	ei.addr = CONFIG_ENV_OFFSET;
-	ei.len = sect_num * sect_size;
-
-	puts("Erasing MTD...");
-	ret = mtd_erase(mtd_env, &ei);
-	if (ret)
-		goto done;
-
-	if (sect_size > CONFIG_ENV_SIZE) {
-		memcpy(saved_buf, &env_new, CONFIG_ENV_SIZE);
-		write_size = sect_size;
-		write_buf = saved_buf;
-	} else {
-		write_size = sect_num * sect_size;
-		write_buf = (char *)&env_new;
+		goto out;
+	/* env_t can be 1 MiB: never allocate it on the bootloader stack. */
+	buf = memalign(ARCH_DMA_MINALIGN, map.span);
+	check = memalign(ARCH_DMA_MINALIGN, mtd->writesize);
+	if (!buf || !check) {
+		ret = -ENOMEM;
+		goto out;
 	}
-
-	offset = CONFIG_ENV_OFFSET;
-	remaining = write_size;
-	tmp = write_buf;
-
-	puts("Writing to MTD...");
-	while (remaining) {
-		/* Skip the block if it is bad */
-		if (!(offset % sect_size) &&
-		    mtd_block_isbad(mtd_env, offset)) {
-			offset += sect_size;
-			continue;
-		}
-
-		ret = mtd_write(mtd_env, offset, mtd_env->writesize,
-				&ret_len, tmp);
+	memset(buf, 0xff, map.span);
+	if (map.span > CONFIG_ENV_SIZE) {
+		ret = env_mtd_read(mtd, &map, 0, map.span, buf);
 		if (ret)
-			goto done;
-
-		offset += mtd_env->writesize;
-		remaining -= ret_len;
-		tmp += ret_len;
+			goto out;
 	}
-
-	ret = 0;
-	puts("done\n");
-
-done:
-	put_mtd_device(mtd_env);
-
-	if (saved_buf)
-		free(saved_buf);
-
+	ret = env_export((env_t *)buf);
+	if (ret)
+		goto out;
+	ret = env_mtd_store(mtd, &map, buf);
+	if (ret)
+		goto out;
+	for (off = 0; off < map.span; off += mtd->writesize) {
+		ret = env_mtd_read(mtd, &map, off, mtd->writesize, check);
+		if (ret)
+			goto out;
+		if (memcmp(check, buf + off, mtd->writesize)) {
+			ret = -EIO;
+			goto out;
+		}
+	}
+out:
+	free(check);
+	free(buf);
+	free(map.blocks);
+	if (mtd)
+		put_mtd_device(mtd);
 	return ret;
 }
 
 static int env_mtd_load(void)
 {
-	struct mtd_info *mtd_env;
-	char *buf, *tmp;
-	size_t ret_len;
-	int remaining;
-	u32 sect_size;
-	u32 offset;
-	int ret;
+	struct mtd_info *mtd = NULL;
+	struct env_mtd_layout map = { };
+	u8 *buf = NULL;
+	int ret = setup_mtd_device(&mtd);
 
-	buf = (char *)memalign(ARCH_DMA_MINALIGN, CONFIG_ENV_SIZE);
-	if (!buf) {
-		env_set_default("memalign() failed", 0);
-		return -EIO;
-	}
-
-	ret = setup_mtd_device(&mtd_env);
 	if (ret)
-		goto out;
-
-	sect_size = mtd_env->erasesize;
-
-	offset = CONFIG_ENV_OFFSET;
-	remaining = CONFIG_ENV_SIZE;
-	tmp = buf;
-
-	while (remaining) {
-		/* Skip the block if it is bad */
-		if (!(offset % sect_size) &&
-		    mtd_block_isbad(mtd_env, offset)) {
-			offset += sect_size;
-			continue;
-		}
-
-		ret = mtd_read(mtd_env, offset, mtd_env->writesize,
-			       &ret_len, tmp);
-		if (ret) {
-			env_set_default("mtd_read() failed", 1);
-			goto out;
-		}
-
-		tmp += ret_len;
-		offset += ret_len;
-		remaining -= ret_len;
+		goto fallback;
+	ret = env_mtd_layout(mtd, &map);
+	if (ret)
+		goto fallback;
+	buf = memalign(ARCH_DMA_MINALIGN, CONFIG_ENV_SIZE);
+	if (!buf) {
+		ret = -ENOMEM;
+		goto fallback;
 	}
-
-	ret = env_import(buf, 1, H_EXTERNAL);
+	ret = env_mtd_read(mtd, &map, 0, CONFIG_ENV_SIZE, buf);
+	if (ret)
+		goto fallback;
+	ret = env_import((char *)buf, 1, H_EXTERNAL);
 	if (!ret)
 		gd->env_valid = ENV_VALID;
-
+	else
+		gd->env_valid = ENV_INVALID;
+	goto out;
+fallback:
+	gd->env_valid = ENV_INVALID;
+	env_set_default("MTD environment unavailable or unreadable", 0);
 out:
-	put_mtd_device(mtd_env);
-
 	free(buf);
-
+	free(map.blocks);
+	if (mtd)
+		put_mtd_device(mtd);
 	return ret;
 }
 
 static int env_mtd_erase(void)
 {
-	struct mtd_info *mtd_env;
-	u32 sect_size, sect_num;
-	char *saved_buf = NULL, *tmp;
-	struct erase_info ei;
-	size_t ret_len;
-	int remaining;
-	u32 offset;
-	int ret;
+	struct mtd_info *mtd = NULL;
+	struct env_mtd_layout map = { };
+	u8 *buf = NULL;
+	int ret = setup_mtd_device(&mtd);
 
-	ret = setup_mtd_device(&mtd_env);
 	if (ret)
-		return ret;
-
-	sect_size = mtd_env->erasesize;
-
-	/* Is the sector larger than the env (i.e. embedded) */
-	if (sect_size > CONFIG_ENV_SIZE) {
-		saved_buf = malloc(sect_size);
-		if (!saved_buf) {
+		goto out;
+	if (!(mtd->flags & MTD_WRITEABLE)) {
+		ret = -EROFS;
+		goto out;
+	}
+	ret = env_mtd_layout(mtd, &map);
+	if (ret)
+		goto out;
+	if (map.span > CONFIG_ENV_SIZE) {
+		buf = memalign(ARCH_DMA_MINALIGN, map.span);
+		if (!buf) {
 			ret = -ENOMEM;
-			goto done;
+			goto out;
 		}
-
-		offset = CONFIG_ENV_OFFSET;
-		remaining = sect_size;
-		tmp = saved_buf;
-
-		while (remaining) {
-			/* Skip the block if it is bad */
-			if (!(offset % sect_size) &&
-			    mtd_block_isbad(mtd_env, offset)) {
-				offset += sect_size;
-				continue;
-			}
-
-			ret = mtd_read(mtd_env, offset, mtd_env->writesize,
-				       &ret_len, tmp);
-			if (ret)
-				goto done;
-
-			tmp += ret_len;
-			offset += ret_len;
-			remaining -= ret_len;
-		}
+		ret = env_mtd_read(mtd, &map, 0, map.span, buf);
+		if (ret)
+			goto out;
+		memset(buf, 0xff, CONFIG_ENV_SIZE);
 	}
-
-	sect_num = DIV_ROUND_UP(CONFIG_ENV_SIZE, sect_size);
-
-	ei.mtd = mtd_env;
-	ei.addr = CONFIG_ENV_OFFSET;
-	ei.len = sect_num * sect_size;
-
-	ret = mtd_erase(mtd_env, &ei);
-	if (ret)
-		goto done;
-
-	if (sect_size > CONFIG_ENV_SIZE) {
-		memset(saved_buf, 0, CONFIG_ENV_SIZE);
-
-		offset = CONFIG_ENV_OFFSET;
-		remaining = sect_size;
-		tmp = saved_buf;
-
-		while (remaining) {
-			/* Skip the block if it is bad */
-			if (!(offset % sect_size) &&
-			    mtd_block_isbad(mtd_env, offset)) {
-				offset += sect_size;
-				continue;
-			}
-
-			ret = mtd_write(mtd_env, offset, mtd_env->writesize,
-					&ret_len, tmp);
-			if (ret)
-				goto done;
-
-			offset += mtd_env->writesize;
-			remaining -= ret_len;
-			tmp += ret_len;
-		}
-	}
-
-	ret = 0;
-
-done:
-	put_mtd_device(mtd_env);
-
-	if (saved_buf)
-		free(saved_buf);
-
+	ret = env_mtd_store(mtd, &map, buf);
+out:
+	free(buf);
+	free(map.blocks);
+	if (mtd)
+		put_mtd_device(mtd);
 	return ret;
 }
 

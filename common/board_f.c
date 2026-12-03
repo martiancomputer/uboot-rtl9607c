@@ -931,7 +931,7 @@ static int initf_upl(void)
 	return 0;
 }
 
-#ifdef CONFIG_TARGET_PHOEBUS_RAM
+#ifdef CONFIG_RTL9607C_STARTUP_TRACE
 static void phoebus_uart_mark(unsigned char marker)
 {
 	volatile unsigned char *uart = (void *)0xb8002000;
