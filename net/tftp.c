@@ -12,6 +12,7 @@
 #include <image.h>
 #include <led.h>
 #include <lmb.h>
+#include <linux/math64.h>
 #include <log.h>
 #include <mapmem.h>
 #include <net.h>
@@ -49,7 +50,9 @@ static ulong timeout_ms = TIMEOUT;
 static int timeout_count_max = (CONFIG_NET_RETRY_COUNT * 2);
 static ulong request_timeout_ms;
 static int request_timeout_count_max;
-static ulong time_start;   /* Record time we started tftp */
+static ulong time_start;
+static ulong time_connected;
+static bool tftp_connected;
 static struct in6_addr tftp_remote_ip6;
 
 enum {
@@ -277,23 +280,43 @@ static void update_block_number(void)
 	show_block_marker();
 }
 
+static void tftp_start_timing(void)
+{
+	time_start = get_timer(0);
+	tftp_connected = false;
+}
+
+static void tftp_mark_connected(void)
+{
+	/* Ignore duplicate replies so retries during data transfer still count. */
+	if (!tftp_connected) {
+		time_connected = get_timer(0);
+		tftp_connected = true;
+	}
+}
+
 /* The TFTP get or put is complete */
 static void tftp_complete(void)
 {
+	ulong elapsed = tftp_connected ? get_timer(time_connected) : 0;
+
 #ifdef CONFIG_TFTP_TSIZE
 	/* Print hash marks for the last packet received */
-	while (tftp_tsize && tftp_tsize_num_hash < 49) {
+	while (!tftp_quiet && tftp_tsize && tftp_tsize_num_hash < 49) {
 		putc('#');
 		tftp_tsize_num_hash++;
 	}
 	puts("  ");
 	print_size(tftp_tsize, "");
 #endif
-	time_start = get_timer(time_start);
-	if (time_start > 0) {
-		puts("\n\t ");	/* Line up with "Loading: " */
-		print_size(net_boot_file_size /
-			time_start * 1000, "/s");
+	if (tftp_connected) {
+		printf("\n\t Transfer: %lu ms; setup: %lu ms",
+		       elapsed, time_connected - time_start);
+		if (elapsed) {
+			puts("; ");
+			print_size(div64_u64((u64)net_boot_file_size * 1000,
+					     elapsed), "/s");
+		}
 	}
 	puts("\ndone\n");
 
@@ -497,6 +520,7 @@ static void tftp_handler(uchar *pkt, unsigned dest, struct in_addr sip,
 					if (block == 0 &&
 					    tftp_state == STATE_SEND_WRQ){
 						/* connection's first ACK */
+						tftp_mark_connected();
 						tftp_state = STATE_DATA;
 						tftp_remote_port = src;
 					}
@@ -518,6 +542,7 @@ static void tftp_handler(uchar *pkt, unsigned dest, struct in_addr sip,
 		tftp_remote_port = src;
 		tftp_our_port = 1024 + (get_timer(0) % 3072);
 		new_transfer();
+		tftp_mark_connected();
 		tftp_send(); /* Send ACK(0) */
 		break;
 #endif
@@ -616,6 +641,7 @@ static void tftp_handler(uchar *pkt, unsigned dest, struct in_addr sip,
 			tftp_cur_block++;
 		}
 #endif
+		tftp_mark_connected();
 		tftp_send(); /* Send ACK or first data block */
 		break;
 invalid_oack:
@@ -687,6 +713,7 @@ invalid_oack:
 			break;
 		}
 
+		tftp_mark_connected();
 		update_block_number();
 		tftp_prev_block = tftp_cur_block;
 		net_set_timeout_handler(timeout_ms, tftp_timeout_handler);
@@ -961,7 +988,7 @@ void tftp_start(enum proto_t protocol)
 		tftp_state = STATE_SEND_RRQ;
 	}
 
-	time_start = get_timer(0);
+	tftp_start_timing();
 
 	net_set_timeout_handler(request_timeout_ms, tftp_timeout_handler);
 	net_set_udp_handler(tftp_handler);
@@ -1026,6 +1053,7 @@ void tftp_start_server(void)
 #endif
 
 	tftp_state = STATE_RECV_WRQ;
+	tftp_start_timing();
 	net_set_udp_handler(tftp_handler);
 
 	/* zero out server ether in case the server ip has changed */

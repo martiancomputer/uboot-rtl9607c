@@ -16,13 +16,37 @@
 
 #define STOCK_LOAD 0x84000000UL
 #define STOCK_IMAGE_MAX 0x4000000UL
-#define STOCK_MTDPARTS "mtdparts=spinand:1M(boot),1M(env),51M(ubi_device)," \
-	"51M(ubi_device_1),8M(userconfig),8M(tp_data),4M(paniclog),4M(defaults)"
+/* Storage arguments belong to this layout, not a previous factory slot. */
+static int single_bootargs(const char *base, char *output, size_t capacity)
+{
+	static const char *const replaced[] = {
+		"ubi.mtd=", "ubi.fm_autoconvert=", "mtdparts=", "root=",
+		"rootfstype=", "rootfs=", "init=", "rdinit=", "maintenance="
+	};
+	char *copy = strdup(base), *cursor, *token;
+	size_t used = 0;
+	if (!copy || !capacity) { free(copy); return -1; }
+	output[0] = 0;
+	cursor = copy;
+	for (token = strsep(&cursor, " \t"); token;
+	     token = strsep(&cursor, " \t")) {
+		if (!*token) continue;
+		bool skip = false;
+		for (unsigned i = 0; i < sizeof(replaced) / sizeof(replaced[0]); i++)
+			if (!strncmp(token, replaced[i], strlen(replaced[i]))) skip = true;
+		if (skip) continue;
+		int count = snprintf(output + used, capacity - used, "%s%s", used ? " " : "", token);
+		if (count < 0 || (size_t)count >= capacity - used) { free(copy); return -1; }
+		used += count;
+	}
+	free(copy);
+	return 0;
+}
 
 static int stock_load(int override, char *args, size_t capacity)
 {
 	struct legacy_img_hdr header;
-	const char *index, *base, *partition, *test_mode;
+	const char *index, *base, *partition, *test_mode, *parts, *selected;
 	size_t size;
 	int slot, ret;
 
@@ -31,20 +55,71 @@ static int stock_load(int override, char *args, size_t capacity)
 	test_mode = env_get("test_mode");
 	if (!test_mode)
 		test_mode = "disable";
-	if (!index || (strcmp(index, "0") && strcmp(index, "1")) || !base) {
+	parts = env_get("mtdparts");
+	selected = env_get("boot_partition");
+	if (!base || !parts || strncmp(parts, "mtdparts=", 9) ||
+	    strlen(parts) >= 512 || strpbrk(parts, " \t\r\n")) {
 		ret = -EINVAL;
 		goto out;
 	}
-	slot = override < 0 ? index[0] - '0' : override;
-	partition = slot ? "ubi_device_1" : "ubi_device";
-	ret = snprintf(args, capacity, "%s ubi.mtd=%s root=31:9 "
-		       "rootfs=squashfs test_mode=%s %s", base, partition,
-		       test_mode, STOCK_MTDPARTS);
+	if (selected && override < 0) {
+		if (!*selected || strlen(selected) >= 64 ||
+		    strspn(selected, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != strlen(selected)) {
+			ret = -EINVAL;
+			goto out;
+		}
+		slot = -1;
+		partition = selected;
+		char clean[1536];
+
+		if (single_bootargs(base, clean, sizeof(clean))) {
+			ret = -E2BIG;
+			goto out;
+		}
+		ret = snprintf(args, capacity,
+			       "%s ubi.mtd=%s ubi.fm_autoconvert=1 rdinit=/init %s",
+			       clean, partition, parts);
+	} else {
+		if (override < 0 && (!index || (strcmp(index, "0") && strcmp(index, "1")))) {
+			ret = -EINVAL;
+			goto out;
+		}
+		slot = override < 0 ? index[0] - '0' : override;
+		partition = slot ? "ubi_device_1" : "ubi_device";
+		ret = snprintf(args, capacity, "%s ubi.mtd=%s root=31:9 "
+			       "rootfs=squashfs test_mode=%s %s", base, partition,
+			       test_mode, parts);
+	}
 	if (ret < 0 || ret >= capacity) {
 		ret = -E2BIG;
 		goto out;
 	}
-	printf("Stock slot %d (%s); environment and NAND remain read-only\n", slot, partition);
+	if (slot < 0)
+		printf("Configured system (%s): loading kernel volume\n", partition);
+	else
+		printf("Stock slot %d (%s); environment and NAND remain read-only\n", slot, partition);
+	if (slot < 0) {
+		struct mtd_info *mtd;
+
+		ret = mtd_probe_devices();
+		if (ret)
+			goto out;
+		mtd = get_mtd_device_nm(partition);
+		if (IS_ERR_OR_NULL(mtd)) {
+			ret = -ENODEV;
+			goto out;
+		}
+		bool valid = mtd->parent && !mtd->parent->parent &&
+			     !strcmp(mtd->parent->name, "spinand") &&
+			     mtd->offset >= 0x200000 && mtd->offset < 0x8000000 &&
+			     mtd->size && mtd->size <= 0x8000000 - mtd->offset;
+
+		put_mtd_device(mtd);
+		if (!valid) {
+			ret = -EINVAL;
+			goto out;
+		}
+	}
 	ret = ubi_part(partition, NULL);
 	if (ret)
 		goto out;

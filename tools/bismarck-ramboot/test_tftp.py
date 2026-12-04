@@ -31,6 +31,7 @@ static unsigned timeout_ms = 5000;
 static void tftp_timeout_handler(void) {}
 static void net_set_timeout_handler(unsigned t, void (*cb)(void)) { (void)t; (void)cb; }
 static void tftp_send(void) { sends++; }
+static void tftp_mark_connected(void) {}
 static void parse(uchar *pkt, unsigned len) {
     unsigned src = 1234;
     int i;

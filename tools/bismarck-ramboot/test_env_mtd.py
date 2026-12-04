@@ -22,6 +22,8 @@ prefix = r'''
 #include <zlib.h>
 typedef uint8_t u8; typedef uint32_t u32; typedef uint64_t u64;
 typedef long long loff_t;
+static int enforce_board_mapping;
+#define IS_ENABLED(option) enforce_board_mapping
 #define CONFIG_ENV_SIZE 1048576u
 #define CONFIG_ENV_OFFSET 0u
 #define CONFIG_ENV_MTD_DEV "env"
@@ -34,12 +36,16 @@ typedef long long loff_t;
 #define DIV_ROUND_UP_ULL(a,b) (((a)+(b)-1)/(b))
 #define IS_ERR_OR_NULL(p) (!(p) || (intptr_t)(p)<0)
 #define PTR_ERR(p) ((int)(intptr_t)(p))
-struct mtd_info {u64 size;u32 writesize,erasesize,flags;};
+struct mtd_info {u64 size;u32 writesize,erasesize,flags; const char *name; struct mtd_info *parent;u64 offset;};
 struct erase_info {struct mtd_info *mtd;u64 addr,len;};
 typedef struct {u32 crc;u8 data[CONFIG_ENV_SIZE-4];} env_t;
 static struct {int env_valid;} gd_data;
 #define gd (&gd_data)
-static struct mtd_info flash={CONFIG_ENV_SIZE,2048,131072,MTD_WRITEABLE};
+static struct mtd_info chip={.name="spinand"};
+static struct mtd_info flash={
+ .size=CONFIG_ENV_SIZE,.writesize=2048,.erasesize=131072,.flags=MTD_WRITEABLE,
+ .name="env",.parent=&chip,.offset=0x100000,
+};
 static u8 storage[CONFIG_ENV_SIZE];
 static int missing, probe_error, mode, bad, bad_error, defaults, imports, refs, reads, writes, erases;
 static void env_set_default(const char *why,int flags){(void)why;(void)flags;defaults++;}
@@ -77,6 +83,9 @@ int main(void){
  reset();bad_error=1;assert(env_mtd_load()==-EIO && reads==0 && refs==0);
  reset();flash.size--;assert(env_mtd_load()==-ENOSPC && reads==0 && refs==0);
  reset();flash.flags=0;assert(env_mtd_save()==-EROFS && erases==0 && writes==0 && refs==0);
+ reset();enforce_board_mapping=1;flash.offset=0x200000;
+ assert(env_mtd_save()==-EINVAL && erases==0 && writes==0 && refs==0);
+ flash.offset=0x100000;
  reset();assert(env_mtd_save()==0 && erases==8 && writes==512 && refs==0);
  reset();mode=5;assert(env_mtd_save()==-EIO && writes==1 && refs==0);
  reset();bad=1;assert(env_mtd_save()==-ENOSPC && erases==0 && writes==0 && refs==0);

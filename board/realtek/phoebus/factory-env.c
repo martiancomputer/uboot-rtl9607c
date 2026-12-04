@@ -49,13 +49,20 @@ int rtl9607c_factory_env_policy(void)
 	}
 	if (env_get("ethact") && !strncmp(env_get("ethact"), "LUNA GMAC", 9))
 		env_set("ethact", "ethernet@b8012000");
-	/* A writable parent is needed by MTD's env-partition write path. Never
-	 * let legacy mtdparts recreate writable firmware/boot partitions under it.
-	 * The kernel's original partition arguments are kept separately by stockboot.
+	/*
+	 * The stock table is the recovery default. Preserve the operator's
+	 * map when it keeps the boot and environment partitions at fixed
+	 * offsets. The environment backend checks the resolved range too.
 	 */
-	if (!env_get("factory_mtdparts") && env_get("mtdparts"))
-		env_set("factory_mtdparts", env_get("mtdparts"));
-	if (env_set("mtdids", "nand0=spinand") || env_set("mtdparts", RTL9607C_MTD_POLICY))
+	static const char prefix[] = "mtdparts=spinand:1M(boot),1M(env),";
+	static const char ro_prefix[] = "mtdparts=spinand:1M(boot)ro,1M(env),";
+	if (env_set("mtdids", "nand0=spinand"))
+		goto fallback;
+	const char *parts = env_get("mtdparts");
+	if ((!parts || strlen(parts) >= 512 ||
+	     (strncmp(parts, prefix, sizeof(prefix) - 1) &&
+	      strncmp(parts, ro_prefix, sizeof(ro_prefix) - 1))) &&
+	    env_set("mtdparts", RTL9607C_MTD_POLICY))
 		goto fallback;
 	return 0;
 fallback:

@@ -26,6 +26,14 @@ static int setup_mtd_device(struct mtd_info **mtd_env)
 	mtd = get_mtd_device_nm(CONFIG_ENV_MTD_DEV);
 	if (IS_ERR_OR_NULL(mtd))
 		return mtd ? PTR_ERR(mtd) : -ENODEV;
+	/* The board's saved runtime map cannot redirect an environment write. */
+	if (IS_ENABLED(CONFIG_TARGET_PHOEBUS_RAM) &&
+	    (!mtd->parent || mtd->parent->parent ||
+	     strcmp(mtd->parent->name, "spinand") ||
+	     mtd->offset != 0x100000 || mtd->size != 0x100000)) {
+		put_mtd_device(mtd);
+		return -EINVAL;
+	}
 	*mtd_env = mtd;
 	return 0;
 }
