@@ -8,6 +8,8 @@
  * Serial up- and download support
  */
 #include <command.h>
+#include <dm.h>
+#include <rtl9607c_uart.h>
 #include <console.h>
 #include <cpu_func.h>
 #include <efi_loader.h>
@@ -464,24 +466,27 @@ static bool load_serial_wait_key(int key)
 static bool phoebus_load_baud_supported(unsigned int baud)
 {
 	struct serial_device_info info;
-	unsigned int divisor, target, difference;
+	unsigned int divisor, target, difference, extra;
 
 	if (serial_getinfo(gd->cur_serial_dev, &info) || !info.clock ||
 	    !baud || baud > info.clock / 16)
 		return false;
 
-	divisor = DIV_ROUND_CLOSEST(info.clock, baud * 16);
+	extra = device_is_compatible(gd->cur_serial_dev,
+				     "realtek,rtl9607c-uart") ? 24 : 0;
+	divisor = extra ? rtl9607c_uart_divisor(info.clock, baud) :
+		  DIV_ROUND_CLOSEST(info.clock, baud * 16);
 	if (!divisor || divisor > 0xffff)
 		return false;
 
-	target = baud * 16 * divisor;
+	target = baud * (16 * divisor + extra);
 	difference = target > info.clock ? target - info.clock :
 					   info.clock - target;
 	if (difference <= target / 50)
 		return true;
 
 	printf("Requested baud %u differs from UART rate %u by more than 2%%\n",
-	       baud, info.clock / (16 * divisor));
+	       baud, info.clock / (16 * divisor + extra));
 	return false;
 }
 #endif

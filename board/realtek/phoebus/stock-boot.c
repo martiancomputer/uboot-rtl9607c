@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0+
 /* Read the stock environment and kernel; never execute stored boot scripts. */
 #include <bootm.h>
+#include <asm/global_data.h>
 #include <command.h>
 #include <env.h>
 #include <image.h>
@@ -13,6 +14,8 @@
 #include <linux/unaligned/be_byteshift.h>
 /* UBI imports Linux's uncomplemented CRC macro. Stock env uses U-Boot CRC32. */
 #undef crc32
+
+DECLARE_GLOBAL_DATA_PTR;
 
 #define STOCK_LOAD 0x84000000UL
 #define STOCK_IMAGE_MAX 0x4000000UL
@@ -43,9 +46,43 @@ static int single_bootargs(const char *base, char *output, size_t capacity)
 	return 0;
 }
 
+/* Keep the Linux UART console at the baud selected in this U-Boot session. */
+static int console_bootargs(const char *base, char *output, size_t capacity,
+			    unsigned int baud)
+{
+	char *copy = strdup(base), *cursor, *token;
+	size_t used = 0;
+	int count;
+
+	if (!copy || !capacity) {
+		free(copy);
+		return -E2BIG;
+	}
+	output[0] = 0;
+	cursor = copy;
+	for (token = strsep(&cursor, " \t"); token;
+	     token = strsep(&cursor, " \t")) {
+		if (!*token || !strcmp(token, "console=ttyS0") ||
+		    !strncmp(token, "console=ttyS0,", 14))
+			continue;
+		count = snprintf(output + used, capacity - used, "%s%s",
+				 used ? " " : "", token);
+		if (count < 0 || (size_t)count >= capacity - used) {
+			free(copy);
+			return -E2BIG;
+		}
+		used += count;
+	}
+	free(copy);
+	count = snprintf(output + used, capacity - used, "%sconsole=ttyS0,%u",
+			 used ? " " : "", baud ? baud : 115200);
+	return count < 0 || (size_t)count >= capacity - used ? -E2BIG : 0;
+}
+
 static int stock_load(int override, char *args, size_t capacity)
 {
 	struct legacy_img_hdr header;
+	char console_args[1536];
 	const char *index, *base, *partition, *test_mode, *parts, *selected;
 	size_t size;
 	int slot, ret;
@@ -62,6 +99,10 @@ static int stock_load(int override, char *args, size_t capacity)
 		ret = -EINVAL;
 		goto out;
 	}
+	ret = console_bootargs(base, console_args, sizeof(console_args), gd->baudrate);
+	if (ret)
+		goto out;
+	base = console_args;
 	if (selected && override < 0) {
 		if (!*selected || strlen(selected) >= 64 ||
 		    strspn(selected, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != strlen(selected)) {

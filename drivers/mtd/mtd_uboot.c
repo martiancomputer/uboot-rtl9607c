@@ -225,7 +225,7 @@ static int parse_mtdparts(const char *mtdparts, const char *mtdids)
 			mtdparts_next++;
 
 		colon = strchr(mtdparts, ':');
-		if (colon > mtdparts_next)
+		if (colon && colon >= mtdparts_next)
 			colon = NULL;
 
 		if (!colon) {
@@ -265,8 +265,7 @@ static int parse_mtdparts(const char *mtdparts, const char *mtdids)
 			if (ret || IS_ERR_OR_NULL(mtd)) {
 				printf("Could not find a valid device for %s\n",
 				       mtd_name);
-				mtdparts = mtdparts_next;
-				continue;
+				return -ENODEV;
 			}
 		}
 
@@ -278,8 +277,10 @@ static int parse_mtdparts(const char *mtdparts, const char *mtdids)
 		 * skip this MTD device and try the next one.
 		 */
 		ret = mtd_del_parts(mtd, true);
-		if (ret < 0)
-			continue;
+		if (ret < 0) {
+			put_mtd_device(mtd);
+			return ret;
+		}
 
 		/*
 		 * Parse the MTD device partitions. It will update the mtdparts
@@ -293,16 +294,20 @@ static int parse_mtdparts(const char *mtdparts, const char *mtdids)
 			return -EINVAL;
 		}
 
-		if (!nparts)
-			continue;
+		if (!nparts) {
+			mtd_free_parsed_partitions(parts, nparts);
+			put_mtd_device(mtd);
+			return -EINVAL;
+		}
 
 		/* Create the new MTD partitions */
-		add_mtd_partitions(mtd, parts, nparts);
+		ret = add_mtd_partitions(mtd, parts, nparts);
 
 		/* Free the structures allocated during the parsing */
 		mtd_free_parsed_partitions(parts, nparts);
-
 		put_mtd_device(mtd);
+		if (ret < 0)
+			return ret;
 	}
 
 	return 0;
@@ -312,9 +317,12 @@ int mtd_probe_devices(void)
 {
 	static char *old_mtdparts;
 	static char *old_mtdids;
+	static bool old_map_valid;
 	const char *mtdparts = get_mtdparts();
 	const char *mtdids = get_mtdids();
 	struct mtd_info *mtd;
+	char *new_parts, *new_ids;
+	int ret;
 
 	mtd_probe_uclass_mtd_devs();
 	mtd_probe_uclass_spi_nor_devs();
@@ -325,18 +333,32 @@ int mtd_probe_devices(void)
 	 * In any of these cases we want to update the partitions, otherwise,
 	 * everything is up-to-date and we can return 0 directly.
 	 */
-	if ((!mtdparts && !old_mtdparts && !mtdids && !old_mtdids) ||
-	    (mtdparts && old_mtdparts && mtdids && old_mtdids &&
-	     !mtd_dev_list_updated() && !mtd_del_all_parts_failed &&
-	     !strcmp(mtdparts, old_mtdparts) &&
-	     !strcmp(mtdids, old_mtdids)))
+	if (old_map_valid && !mtd_dev_list_updated() &&
+	    !mtd_del_all_parts_failed &&
+	    ((!mtdparts && !old_mtdparts) ||
+	     (mtdparts && old_mtdparts && !strcmp(mtdparts, old_mtdparts))) &&
+	    ((!mtdids && !old_mtdids) ||
+	     (mtdids && old_mtdids && !strcmp(mtdids, old_mtdids))))
 		return 0;
 
-	/* Update the local copy of mtdparts */
+	/* Keep the existing map intact if it is still in use. */
+	mtd_for_each_device(mtd)
+		if (mtd_partitions_used(mtd))
+			return -EBUSY;
+
+	new_parts = mtdparts ? strdup(mtdparts) : NULL;
+	new_ids = mtdids ? strdup(mtdids) : NULL;
+	if ((mtdparts && !new_parts) || (mtdids && !new_ids)) {
+		ret = -ENOMEM;
+		goto free_new;
+	}
+
+	/* Invalidate the old cache before changing any registrations. */
 	free(old_mtdparts);
 	free(old_mtdids);
-	old_mtdparts = strdup(mtdparts);
-	old_mtdids = strdup(mtdids);
+	old_mtdparts = NULL;
+	old_mtdids = NULL;
+	old_map_valid = false;
 
 	/*
 	 * Remove all old parts. Note that partition removal can fail in case
@@ -352,17 +374,28 @@ int mtd_probe_devices(void)
 	mtd_dev_list_updated();
 
 	/* If both mtdparts and mtdids are non-empty, parse */
+	if (mtd_del_all_parts_failed) {
+		ret = -EBUSY;
+		goto free_new;
+	}
 	if (mtdparts && mtdids) {
-		if (parse_mtdparts(mtdparts, mtdids) < 0)
-			printf("Failed parsing MTD partitions from mtdparts!\n");
+		ret = parse_mtdparts(mtdparts, mtdids);
+		if (ret < 0) {
+			printf("Failed to apply MTD partitions (%d)\n", ret);
+			mtd_del_all_parts();
+			goto free_new;
+		}
 	}
 
 	/* Fallback to OF partitions */
 	mtd_for_each_device(mtd) {
 		if (list_empty(&mtd->partitions)) {
-			if (add_mtd_partitions_of(mtd) < 0)
+			ret = add_mtd_partitions_of(mtd);
+			if (ret < 0) {
 				printf("Failed parsing MTD %s OF partitions!\n",
-					mtd->name);
+				       mtd->name);
+				goto free_new;
+			}
 		}
 	}
 
@@ -372,7 +405,15 @@ int mtd_probe_devices(void)
 	 */
 	mtd_dev_list_updated();
 
+	old_mtdparts = new_parts;
+	old_mtdids = new_ids;
+	old_map_valid = true;
 	return 0;
+
+free_new:
+	free(new_parts);
+	free(new_ids);
+	return ret;
 }
 #else
 int mtd_probe_devices(void)

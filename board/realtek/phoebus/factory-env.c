@@ -5,8 +5,57 @@
 #include <event.h>
 #include <search.h>
 #include <linux/kernel.h>
+#include <linux/mtd/mtd.h>
+#include <linux/mtd/partitions.h>
 #include <linux/string.h>
 #include <config.h>
+
+/* Parse against the board geometry without registering or deleting anything. */
+static bool valid_partition_map(const char *map)
+{
+	static const char device[] = "mtdparts=spinand:";
+	struct mtd_info geometry = {
+		.size = 0x8000000,
+		.writesize = 2048,
+	};
+	struct mtd_partition *parts;
+	const char *text;
+	size_t len;
+	u64 end = 0;
+	int count;
+	bool valid = false;
+
+	if (!map || strncmp(map, device, sizeof(device) - 1))
+		return false;
+	len = strlen(map);
+	if (len >= 512 || map[len - 1] == ',' || strpbrk(map, "; \t\r\n"))
+		return false;
+	text = map + sizeof(device) - 1;
+	if (!*text || mtd_parse_partitions(&geometry, &text, &parts, &count))
+		return false;
+	if (*text || count < 3 || strcmp(parts[0].name, "boot") ||
+	    parts[0].offset != 0 || parts[0].size != 0x100000 ||
+	    strcmp(parts[1].name, "env") ||
+	    parts[1].offset != 0x100000 || parts[1].size != 0x100000 ||
+	    (parts[1].mask_flags & MTD_WRITEABLE))
+		goto out;
+
+	for (int i = 0; i < count; i++) {
+		/* This board requires eraseblock-aligned, ordered partitions. */
+		if ((parts[i].offset | parts[i].size) & (0x20000 - 1) ||
+		    parts[i].offset < end || parts[i].offset >= geometry.size ||
+		    parts[i].size > geometry.size - parts[i].offset)
+			goto out;
+		for (int j = 0; j < i; j++)
+			if (!strcmp(parts[i].name, parts[j].name))
+				goto out;
+		end = parts[i].offset + parts[i].size;
+	}
+	valid = true;
+out:
+	mtd_free_parsed_partitions(parts, count);
+	return valid;
+}
 
 int rtl9607c_factory_env_policy(void)
 {
@@ -54,16 +103,15 @@ int rtl9607c_factory_env_policy(void)
 	 * map when it keeps the boot and environment partitions at fixed
 	 * offsets. The environment backend checks the resolved range too.
 	 */
-	static const char prefix[] = "mtdparts=spinand:1M(boot),1M(env),";
-	static const char ro_prefix[] = "mtdparts=spinand:1M(boot)ro,1M(env),";
 	if (env_set("mtdids", "nand0=spinand"))
 		goto fallback;
 	const char *parts = env_get("mtdparts");
-	if ((!parts || strlen(parts) >= 512 ||
-	     (strncmp(parts, prefix, sizeof(prefix) - 1) &&
-	      strncmp(parts, ro_prefix, sizeof(ro_prefix) - 1))) &&
-	    env_set("mtdparts", RTL9607C_MTD_POLICY))
-		goto fallback;
+	if (!valid_partition_map(parts)) {
+		printf("Invalid saved NAND partition map; using recovery map in RAM and stopping autoboot\n");
+		if (env_set("mtdparts", RTL9607C_MTD_POLICY) ||
+		    env_set("bootdelay", "-1"))
+			goto fallback;
+	}
 	return 0;
 fallback:
 	env_set_default("factory environment policy rejected incompatible metadata", 0);

@@ -4,6 +4,7 @@
  * modified to use CONFIG_SYS_ISA_MEM and new defines
  */
 
+#include <rtl9607c_uart.h>
 #include <clock_legacy.h>
 #include <config.h>
 #include <clk.h>
@@ -419,7 +420,10 @@ int ns16550_serial_setbrg(struct udevice *dev, int baudrate)
 	struct ns16550_plat *plat = com_port->plat;
 	int clock_divisor;
 
-	clock_divisor = ns16550_calc_divisor(com_port, plat->clock, baudrate);
+	if (plat->flags & NS16550_FLAG_DIV24)
+		clock_divisor = rtl9607c_uart_divisor(plat->clock, baudrate);
+	else
+		clock_divisor = ns16550_calc_divisor(com_port, plat->clock, baudrate);
 
 	ns16550_setbrg(com_port, clock_divisor);
 
@@ -562,6 +566,9 @@ int ns16550_serial_of_to_plat(struct udevice *dev)
 	if (err && !device_is_on_pci_bus(dev))
 		return err;
 
+	if (device_is_compatible(dev, "realtek,rtl9607c-uart"))
+		plat->flags |= NS16550_FLAG_DIV24;
+
 	plat->reg_offset = dev_read_u32_default(dev, "reg-offset", 0);
 	plat->reg_shift = dev_read_u32_default(dev, "reg-shift", 0);
 	plat->reg_width = dev_read_u32_default(dev, "reg-io-width", 1);
@@ -612,6 +619,7 @@ const struct dm_serial_ops ns16550_serial_ops = {
  */
 static const struct udevice_id ns16550_serial_ids[] = {
 	{ .compatible = "ns16550",		.data = PORT_NS16550 },
+	{ .compatible = "realtek,rtl9607c-uart", .data = PORT_NS16550 },
 	{ .compatible = "ns16550a",		.data = PORT_NS16550 },
 	{ .compatible = "ingenic,jz4780-uart",	.data = PORT_JZ4780  },
 	{ .compatible = "nvidia,tegra20-uart",	.data = PORT_NS16550 },
