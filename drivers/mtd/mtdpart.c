@@ -19,6 +19,7 @@
 #include <linux/kmod.h>
 #endif
 
+#include <hexdump.h>
 #include <malloc.h>
 #include <memalign.h>
 #include <part.h>
@@ -31,6 +32,7 @@
 #include <linux/mtd/partitions.h>
 #include <linux/err.h>
 #include <linux/sizes.h>
+#include <linux/math64.h>
 
 #include "mtdcore.h"
 
@@ -79,6 +81,53 @@ bool mtd_partitions_used(struct mtd_info *master)
 	return false;
 }
 
+/* Match ustrtoull's base and suffix syntax, rejecting overflow and missing digits. */
+static int parse_partition_number(const char **cursor, u64 *result)
+{
+	const char *text = *cursor, *digits;
+	unsigned int base = 10, shift = 0;
+	u64 value = 0;
+	int digit;
+
+	if (*text == '0') {
+		base = 8;
+		if (tolower(text[1]) == 'x') {
+			base = 16;
+			text += 2;
+		}
+	}
+	digits = text;
+	for (; (digit = hex_to_bin(*text)) >= 0 && (unsigned int)digit < base; text++) {
+		if (value > div_u64(~0ULL - digit, base))
+			return -ERANGE;
+		value = value * base + digit;
+	}
+	if (text == digits)
+		return -EINVAL;
+
+	switch (tolower(*text)) {
+	case 'g': shift = 30; break;
+	case 'm': shift = 20; break;
+	case 'k': shift = 10; break;
+	}
+	if (shift) {
+		if (value > (~0ULL >> shift))
+			return -ERANGE;
+		value <<= shift;
+		text++;
+		if (*text == 'i')
+			text++;
+		if (*text == 'B')
+			text++;
+	}
+	/* All-ones is reserved for the fill and implicit-offset sentinels. */
+	if (value == ~0ULL)
+		return -ERANGE;
+	*cursor = text;
+	*result = value;
+	return 0;
+}
+
 /**
  * mtd_parse_partition - Parse @mtdparts partition definition, fill @partition
  *                       with it and update the @mtdparts string pointer.
@@ -97,7 +146,7 @@ static int mtd_parse_partition(const char **_mtdparts,
 {
 	const char *mtdparts = *_mtdparts;
 	const char *name = NULL;
-	int name_len;
+	int name_len, ret;
 	char *buf;
 
 	/* Ensure the partition structure is empty */
@@ -109,7 +158,9 @@ static int mtd_parse_partition(const char **_mtdparts,
 		partition->size = MTD_SIZE_REMAINING;
 		mtdparts++;
 	} else {
-		partition->size = ustrtoull(mtdparts, (char **)&mtdparts, 0);
+		ret = parse_partition_number(&mtdparts, &partition->size);
+		if (ret)
+			return ret;
 		if (partition->size < SZ_4K) {
 			printf("Minimum partition size 4kiB, %lldB requested\n",
 			       partition->size);
@@ -121,7 +172,9 @@ static int mtd_parse_partition(const char **_mtdparts,
 	partition->offset = MTD_OFFSET_NOT_SPECIFIED;
 	if (*mtdparts == '@') {
 		mtdparts++;
-		partition->offset = ustrtoull(mtdparts, (char **)&mtdparts, 0);
+		ret = parse_partition_number(&mtdparts, &partition->offset);
+		if (ret)
+			return ret;
 	}
 
 	/* Now look for the name */
@@ -156,6 +209,8 @@ static int mtd_parse_partition(const char **_mtdparts,
 			return -EINVAL;
 		}
 		++mtdparts;
+		if (!*mtdparts || *mtdparts == ';')
+			return -EINVAL;
 	} else if ((*mtdparts == ';') || (*mtdparts == '\0')) {
 		/* NOP */
 	} else {
@@ -234,22 +289,22 @@ int mtd_parse_partitions(struct mtd_info *parent, const char **_mtdparts,
 	for (idx = 0; idx < nparts; idx++) {
 		ret = mtd_parse_partition(_mtdparts, &parts[idx]);
 		if (ret)
-			return ret;
+			goto free_parts;
 
 		if (parts[idx].offset == MTD_OFFSET_NOT_SPECIFIED)
 			parts[idx].offset = cur_off;
-		cur_off += parts[idx].size;
+		if (parts[idx].offset >= parent->size)
+			goto invalid_part;
 
 		if (parts[idx].size == MTD_SIZE_REMAINING)
 			parts[idx].size = parent->size - parts[idx].offset;
 
 		sz = parts[idx].size;
-		if (sz < parent->writesize || do_div(sz, parent->writesize)) {
-			printf("Partition size must be a multiple of %d\n",
-			       parent->writesize);
-			return -EINVAL;
-		}
+		if (sz > parent->size - parts[idx].offset ||
+		    sz < parent->writesize || do_div(sz, parent->writesize))
+			goto invalid_part;
 
+		cur_off = parts[idx].offset + parts[idx].size;
 		parts[idx].ecclayout = parent->ecclayout;
 	}
 
@@ -261,6 +316,15 @@ int mtd_parse_partitions(struct mtd_info *parent, const char **_mtdparts,
 	*_nparts = nparts;
 
 	return 0;
+
+invalid_part:
+	printf("Partition %s is out of range or not write-size aligned\n",
+	       parts[idx].name);
+	ret = -EINVAL;
+	idx++;
+free_parts:
+	mtd_free_parsed_partitions(parts, idx);
+	return ret;
 }
 
 /**

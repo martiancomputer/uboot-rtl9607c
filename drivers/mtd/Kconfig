@@ -29,6 +29,13 @@ config RTL9607C_SPINAND_RO
 	  engine. All partitions are read-only; program, erase, write-enable
 	  and persistent bad-block table updates are not implemented.
 
+config RTL9607C_NAND_READ_TEST
+	bool "RTL9607C read-only NAND engineering tests"
+	depends on RTL9607C_SPINAND_RO && CMDLINE
+	help
+	  Add bounded throughput, byte-comparison and RAM-only BCH fault tests.
+	  These commands do not change NAND, OTP, clock or feature registers.
+
 config RTL9607C_ENV_WRITE
 	bool "Allow RTL9607C environment-partition maintenance"
 	depends on RTL9607C_SPINAND_RO && ENV_IS_IN_MTD

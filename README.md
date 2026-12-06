@@ -1,58 +1,146 @@
-# RTL9607Cv2 experimental U-Boot
+# RTL9607Cv2 U-Boot
 
-U-Boot 2027.01-rc3 support for the tested RTL9607Cv2 board with 256 MiB RAM,
-Bismarck 3.7, LUNA GMAC and ESMT SPI-NAND. Upstream documentation is in README
-and doc/. Existing board names are preserved.
+U-Boot 2027.01-rc3 for the RTL9607Cv2 board. The installed build is **board1.13-nand-quad**. It was tested on the board, installed into both bootloader copies, and verified after native Bismarck boot. Existing board names are preserved.
 
-## Build and RAM installation
+The project contains the upstream U-Boot tree plus RTL9607Cv2 board support. It does not contain Bismarck or a universal NAND programming utility. The board specific RAM receiver and its reference source are documented in [tools/bismarck-ramboot/README.md](tools/bismarck-ramboot/README.md).
 
-Install a big-endian MIPS cross compiler, GNU build tools, device-tree compiler,
-Python 3, matching OpenSSL development headers/libraries, and pyserial.
+## Build
 
-    export CROSS_COMPILE=<toolchain-prefix>
-    export OUTPUT_DIR=<absolute-build-directory>
-    make O="$OUTPUT_DIR" rtl9607cv2_nand_defconfig
-    make O="$OUTPUT_DIR" -j4
-    sh tools/bismarck-ramboot/build.sh "$OUTPUT_DIR/receiver"
+Use a big endian MIPS toolchain, GNU build tools, device tree compiler, Python 3, and OpenSSL development files. Keep build output outside the source tree.
 
-Follow [the UART receiver guide](tools/bismarck-ramboot/README.md) from the
-Bismarck CLI. Run its probe, receiver installation, transfer and CRC checks,
-then the explicit handoff. Keep the ELF and binary from the same build.
-Verify imported environment, stockboot policy, UART, Ethernet, TFTP, stock
-kernel and custom kernel boots before permanent installation.
+```sh
+export CROSS_COMPILE=<mips-buildroot-toolchain-prefix>
+export OUTPUT_DIR=<absolute-build-directory>
+make O="$OUTPUT_DIR" rtl9607cv2_nand_defconfig
+make O="$OUTPUT_DIR" -j4
+```
 
-## NAND permissions
+Use `rtl9607cv2_single_ubi_defconfig` for the single 126 MiB system layout and `rtl9607cv2_flexible_ubi_defconfig` for the flexible partition parser. `rtl9607cv2_nand_defconfig` retains the factory partition layout. The test-only read commands are excluded from the installed production configuration.
 
-The NAND configuration enables saveenv and scoped writes. Controller checks
-reject programming and erase overlapping physical [0,0x40000), the Bismarck
-reservation. Remaining NAND is writable. Reads cover the entire chip.
-The dedicated 1 MiB environment occupies [0x100000,0x200000).
-The expanded write scope requires fresh hardware validation.
+Check that build features match the selected board and layout before packaging. `CONFIG_CMD_SAVEENV`, LZMA decompression, the stockboot path, Ethernet/TFTP and the configured scoped NAND write policy are part of the tested board build.
 
-## Permanent installation
+## RAM testing through Bismarck
 
-First back up complete NAND data and raw OOB, partition layout, bad-block map
-and decoded environment. Verify independent Bismarck UART recovery.
-Run python3 tools/bismarck-ramboot/package.py --help and package the tested
-binary with its matching ELF. Inspect the generated manifest.
+Bismarck already initializes DRAM and the clocks. The receiver uses bounded DRAM regions and UART only; it does not initialize DDR or PLLs and does not write NAND.
 
-The tested bootloader copy extents start at 0x40000 and 0x80000, each 256 KiB.
-Bismarck occupies the preceding 256 KiB. Installation requires a validated
-board-specific NAND writer with the same BCH6/OOB and bad-block semantics.
-Raw-OOB images must not be supplied to data-only MTD or UBI write commands.
-This repository has no universal automatic flashing command.
+Build and check the receiver, then follow its probe, install, transfer and handoff procedure:
 
-Update copy two first, read back and compare every byte, then update and
-verify copy one. Preserve Bismarck, environment and firmware/data partitions.
-The two copies provide no proven automatic rollback guarantee after power loss.
-Cold-boot through Bismarck and repeat the boot checks. Test saveenv with a
-disposable variable, cold-boot to verify it, then remove it and save again.
-Keep factory clocks as the default.
+```sh
+sh tools/bismarck-ramboot/build.sh "$OUTPUT_DIR/receiver"
+python3 tools/bismarck-ramboot/test_host.py
+python3 tools/bismarck-ramboot/upload.py "$PORT" --log "$LOG" probe
+python3 tools/bismarck-ramboot/upload.py "$PORT" --log "$LOG" install "$OUTPUT_DIR/receiver/receiver.bin"
+python3 tools/bismarck-ramboot/upload.py "$PORT" --log "$LOG" transfer "$OUTPUT_DIR/u-boot.bin" --elf "$OUTPUT_DIR/u-boot" --manifest "$OUTPUT_DIR/transfer.json"
+python3 tools/bismarck-ramboot/upload.py "$PORT" --log "$LOG" handoff "$OUTPUT_DIR/u-boot.bin" --elf "$OUTPUT_DIR/u-boot" --manifest "$OUTPUT_DIR/transfer.json"
+```
 
-## Current limitations
+The candidate must match the receiver's MIPS ELF entry and its exact raw binary. Inspect the transfer manifest and confirm CRC before handoff. A return to the Bismarck prompt means the handoff failed. Direct execution and relocation alone do not establish NAND or network readiness.
 
-Earlier environment support passed physical hardware tests. The expanded
-scoped-write candidate needs a new RAM-boot and boundary-validation pass.
-The software reset hook remains incomplete. Use a supported Linux reboot
-or controlled power cycle. Compilation alone does not establish installation
-readiness.
+The 2026-12-06 board1.13 RAM test loaded the 361,263-byte U-Boot binary over TFTP, checked its CRC, and ran it from DRAM. It reported 256 MiB and loaded the factory environment. The tested Bismarck image is 135,233 bytes, CRC32 `0d9dd9cd`, SHA-256 `bd8a74870ff388c90234b9b828680cbef4352b3cdb4db55ab64633d5f6be40ce`; it fits the verified 208,896-byte preloader limit.
+
+## Installation tested on RTL9607Cv2
+
+The board already has two U-Boot copies at NAND data offsets `0x40000` and `0x80000`, each 256 KiB. The preceding `[0, 0x40000)` area contains Bismarck. The 1 MiB environment begins at `0x100000`. The installed writer enforces a controller-level write range that protects Bismarck; each planned update below stays inside one boot-copy extent.
+
+The installation used the original U-Boot 2020.01 NAND writer loaded temporarily in RAM. It did not use the new U-Boot's environment write path or the Linux XPKG firmware writer. The writer was transferred over UART/YMODEM; the prepared copy payload was also checked by CRC before installation. Preserve and verify the board's existing recovery material before repeating a bootloader installation.
+
+The tested board1.13 copy payload was 540,672 bytes: two 270,336-byte raw data plus OOB records. Combined CRC32 was `61623522`; SHA-256 was `e3b76de59710fbc2601f4b3bfe2df82203536cfaec930618419a8e2d379d6f66`. Copy 0 CRC32 was `5470bb91`; copy 1 CRC32 was `9b374d8f`. The individual SHA-256 values are recorded in the release manifest generated by `tools/bismarck-ramboot/package.py`.
+
+The tested write order was copy 1 first, then copy 0. For each extent, the original RAM writer erased exactly `0x40000` bytes, wrote 128 pages of raw data plus OOB, read the same extent back, and compared all 270,336 bytes. Do not substitute a data-only `mtd write`, UBI write, or a raw image with mismatched OOB/BCH metadata.
+
+The tested original-writer sequence is shown below. First enter the trusted
+Bismarck receiver workflow in `tools/bismarck-ramboot/README.md`, hand off the
+previously validated stock NAND writer, and transfer the 540,672-byte combined
+raw-OOB payload to `0x84000000`. Check the combined CRC32 (`61623522`) before
+running any erase command. Keep a log of every reply and stop immediately if a
+command fails.
+
+At the original U-Boot 2020.01 prompt, the validated procedure was:
+
+```
+nand bad
+crc32 84000000 84000
+nand read.raw 85000000 0 80
+crc32 85000000 42000
+nand read.raw 85000000 c0000 80
+crc32 85000000 42000
+nand read.raw 85000000 100000 200
+crc32 85000000 108000
+crc32 84000000 42000
+crc32 84042000 42000
+nand erase 80000 40000
+nand write.raw 84042000 80000 80
+nand read.raw 85000000 80000 80
+cmp.b 84042000 85000000 42000
+nand erase 40000 40000
+nand write.raw 84000000 40000 80
+nand read.raw 85000000 40000 80
+cmp.b 84000000 85000000 42000
+nand read.raw 85000000 0 80
+crc32 85000000 42000
+nand read.raw 85000000 c0000 80
+crc32 85000000 42000
+nand read.raw 85000000 100000 200
+crc32 85000000 108000
+```
+
+Expected source CRCs are `5470bb91` for copy 0 and `9b374d8f` for copy 1.
+The protected before/after values observed in the completed installation were
+`8aee9a61` for Bismarck data+OOB, `4bc9ab8d` for unused boot-area data+OOB,
+and `7bb82f07` for the environment data+OOB. The final copy readbacks were
+compared byte-for-byte; the protected-region CRCs matched. These values are
+specific to the archived stock NAND image used in that test. Re-read and save
+the current board's protected CRCs before applying the procedure to another
+unit; do not assume another board has the same data or bad-block map.
+
+Post-install checks passed:
+
+- Both boot copies matched their input payload byte-for-byte.
+- Bismarck, unused boot area and environment CRCs matched the before-write values.
+- Cold boot passed through Bismarck, which decompressed and started U-Boot 1.13.
+- U-Boot read the saved MTD environment; `bootcmd=stockboot` and `bootdelay=3` remained set. `saveenv` was present and had been tested on this board.
+- The factory kernel loaded from the UBI kernel volume and passed image CRC checks; Linux reached the complete s6 service bundle.
+- The full persistent configuration, key, package and link snapshot matched across firmware update.
+
+Two copies do **not** provide automatic atomic rollback if power fails during installation. Keep Bismarck untouched and use a controlled power source. Do not erase or repartition NAND as part of an ordinary bootloader update. The board-tested installation does not establish safe installation on another board revision or NAND layout.
+
+The installed production binary SHA-256 is `14710c348305a366b7e48ecafdf542544a83e2a228bb1d121a60bc88d9138b99`. The corresponding Bismarck inner image hash and copy payload hashes are in the packaged manifest and checksums.
+
+## NAND read experiments and results
+
+The fitted NAND is an ESMT F50L1G41LB, JEDEC ID `c8:01`, with 2 KiB data pages, 64-byte OOB, 128 KiB erase blocks and stock BCH6. The current board reports the inherited SPI configuration as `SN_CFG=0x00001203`. CPU0 stayed at 900 MHz; no PLL, SPI clock-divider, OTP or NAND feature-register programming was used for the read tests.
+
+U-Boot 1.12 measurements before the read optimization:
+
+| Read path | Observed rate |
+| --- | ---: |
+| Raw data plus OOB | about 6.4 MiB/s |
+| BCH-corrected kernel image | about 3.5–4.4 MiB/s |
+| 29,562,904-byte kernel load, including UBI attach and validation | 5.961 s host wall time |
+
+The quad reader uses the NAND's `0x6b` quad-output cache-read command, with single-lane command/address phases, full-page DMA, explicit chip-select acknowledgement, and two 4 KiB buffers. The second NAND cache transfer overlaps BCH and copy work on the previous page. The driver compares wide reads against single-lane data/OOB at four physical pages during initialization, then falls back to one lane if those comparisons disagree. Both cached buffers use CPU/NAND/BCH ownership handoffs and remain quarantined after timeout. Writes, partition bounds, BCH6 and OOB layout are retained.
+
+Board1.13 hardware results, decimal MB/s:
+
+| Workload | Result |
+| --- | ---: |
+| Fully programmed 1 MiB region, BCH enabled, eight passes | 22.38–22.86; mean 22.72 |
+| Mixed programmed/erased region, BCH enabled | about 21.9–22.1 |
+| Repeated reads from NAND's already loaded cache | about 41 |
+| Kernel load including UBI attach and validation after U-Boot update | 2.083 s |
+
+The cache-only result excludes fresh array page loads and BCH; it is not sustained NAND throughput. Sustained 40 MB/s was not achieved. The installed Linux 1.34 driver later measured 22.49–22.72 MB/s for eight 1 MiB reads on the same region, compared with 1.67 MB/s before that Linux change. See the BSP's `docs/nand-read.md` for the Linux DMA API ownership model and read test details.
+
+Hardware BCH tests injected one through six bit errors into every sector of a private RAM buffer while the separate NAND cache DMA was active. All 24 cases corrected to the reference bytes. ASan/UBSan host regressions cover DMA bounds/order, chip-select acknowledgement, erased-sector correction, parallel read ownership, and timeout quarantine.
+
+The measured kernel-load timing is a host wall-clock measurement and includes fastmap attachment and image validation. It is not full power-on-to-userspace time. Fastmap messages alone are not a performance measurement.
+
+## UART and other experiments
+
+The board's native U-Boot UART setting remains 115200 by default. A 921600 path was tested across U-Boot/Linux in a separate UART correction; do not change only one side's baud rate. The Bismarck receiver remains at its explicitly supported serial protocol and does not alter the preloader baud, PLL or DDR configuration.
+
+The previous RFC 7440 TFTP tests found 1468-byte blocks with windows 16, 32 and 128 working, and window 256 failing on the USB 2.0 Ethernet test path. Observed window 128 transfers reached approximately 27 MiB/s with zero retransmissions on the host's Gigabit Ethernet path. These are TFTP/network figures, not NAND read rates. Do not assume larger windows are safe without a separate target/network test.
+
+## Release artifacts
+
+For the tested board1.13 release, the private local build directory contains the raw U-Boot image, Bismarck image, raw-OOB copy payload, manifest, checksums, RAM test logs and before/after protected-region CRCs. Publish only reviewed source and sanitized documentation; never publish raw NAND dumps, private recovery material, secrets or local logs.

@@ -6,6 +6,9 @@
  * Physical offsets are preserved; this does NOT implement vendor skip-BBT.
  */
 #include <dm.h>
+#include <command.h>
+#include <time.h>
+#include <u-boot/crc.h>
 #include <dm/device_compat.h>
 #include <dm/read.h>
 #include <malloc.h>
@@ -14,6 +17,7 @@
 #include <asm/io.h>
 #include <asm/cache.h>
 #include <linux/bitops.h>
+#include <asm/unaligned.h>
 #include <linux/delay.h>
 #include <linux/iopoll.h>
 #include <linux/mtd/mtd.h>
@@ -33,7 +37,11 @@
 #define SN_RCMD 0x0c
 #define SN_RDATA 0x10
 #define SN_WDATA 0x14
+#define SN_DMA_TRIG 0x18
+#define SN_DMA_ADDR 0x1c
+#define SN_DMA_LEN 0x24
 #define SN_STATUS 0x40
+#define SN_DMA_BUSY (BIT(1) | BIT(2) | BIT(5))
 #define ECC_CFG 0x00
 #define ECC_TRIG 0x08
 #define ECC_DATA 0x0c
@@ -48,10 +56,18 @@ struct rtl9607c_nand {
 	u8 *buf;
 	u32 dma;
 	void *allocation;
+	void *next_allocation;
+	u8 *next_buf;
+	u32 next_dma;
+	bool next_cached_valid;
+	bool dma_active;
 	u64 pages, raw_pages, corrected, failed, timeouts, bad_queries, marker_reads;
 	u64 bch_sectors;
 	u32 last_page, last_ecc, last_ecc_page;
 	bool poisoned;
+	bool cached_valid;
+	u8 read_width;
+	u32 read_poll_us;
 };
 
 /* The GPL driver uses native-endian volatile MMIO, not little-endian readl. */
@@ -70,7 +86,10 @@ static void wr(void __iomem *base, unsigned int reg, u32 value)
 static int sn_wait(struct rtl9607c_nand *n)
 {
 	u32 v;
-	int ret = read_poll_timeout(rd, v, !(v & BIT(3)), 1, 2000,
+	int ret;
+	if (!(rd(n->sn, SN_STATUS) & BIT(3)))
+		return 0;
+	ret = read_poll_timeout(rd, v, !(v & BIT(3)), 1, 2000,
 				    n->sn, SN_STATUS);
 	if (ret) {
 		n->timeouts++;
@@ -112,60 +131,217 @@ static int sn_rx(struct rtl9607c_nand *n, u8 *buf, unsigned int len)
 	return 0;
 }
 
+/* GEN2 CS control is asynchronous. Observe the pin state before sending
+ * another transaction: writing high then low without acknowledgment can
+ * merge back-to-back cache reads into one transaction.
+ */
+static int sn_select(struct rtl9607c_nand *n, bool inactive)
+{
+	u32 status;
+	int ret;
+
+	if (n->dma_active)
+		return -EBUSY;
+	ret = sn_wait(n);
+	if (ret)
+		return ret;
+	wr(n->sn, SN_CS, inactive);
+	if (!!(rd(n->sn, SN_STATUS) & BIT(0)) == inactive)
+		return 0;
+	ret = read_poll_timeout(rd, status,
+				!!(status & BIT(0)) == inactive, 1, 2000,
+				n->sn, SN_STATUS);
+	if (ret) {
+		n->timeouts++;
+		n->poisoned = true;
+	}
+	return ret;
+}
+
 static int sn_feature(struct rtl9607c_nand *n, u8 addr, u8 *val)
 {
 	int ret;
 
-	wr(n->sn, SN_CS, 0);
+	ret = sn_select(n, false);
+	if (ret)
+		return ret;
 	ret = sn_tx(n, (0x0fU << 24) | (addr << 16), 2);
 	if (!ret)
 		ret = sn_rx(n, val, 1);
-	wr(n->sn, SN_CS, 1);
+	{
+		int endret = sn_select(n, true);
+
+		if (!ret)
+			ret = endret;
+	}
 	return ret;
+}
+
+/* Split issue/wait permits read-only overlap with the independent BCH engine.
+ * Cache transfer must finish before issuing a new array read.
+ */
+static int sn_start_page(struct rtl9607c_nand *n, u32 page)
+{
+	int ret;
+	if (n->poisoned || page >= CHIP_BYTES / PAGE_BYTES)
+		return -EIO;
+	ret = sn_select(n, false);
+	if (ret)
+		return ret;
+	ret = sn_tx(n, (0x13U << 24) | page, 4);
+	{
+		int endret = sn_select(n, true);
+
+		if (!ret)
+			ret = endret;
+	}
+	return ret;
+}
+
+static int sn_finish_page(struct rtl9607c_nand *n, u32 page)
+{
+	u8 status;
+	unsigned long start = timer_get_us();
+	unsigned int tries;
+	int ret;
+	for (tries = 0; tries < 10000; tries++) {
+		ret = sn_feature(n, 0xc0, &status);
+		if (ret)
+			return ret;
+		if (!(status & BIT(0))) {
+			n->last_page = page;
+			return 0;
+		}
+		if (timer_get_us() - start >= 10000)
+			break;
+		if (n->read_poll_us)
+			udelay(n->read_poll_us);
+	}
+	n->timeouts++;
+	n->poisoned = true;
+	return -ETIMEDOUT;
 }
 
 static int sn_load_page(struct rtl9607c_nand *n, u32 page)
 {
-	u8 status;
-	unsigned int tries;
-	int ret;
+	int ret = sn_start_page(n, page);
+	return ret ? ret : sn_finish_page(n, page);
+}
 
+/* The GEN2 read engine transfers raw main+spare bytes; BCH remains separate.
+ * Matches the preloader's SNAF_G2_WITHOUT_DUMMY_READY=0 protocol. Only the
+ * private uncached buffer is eligible, so no caller memory is exposed to DMA.
+ */
+static int sn_dma_begin(struct rtl9607c_nand *n)
+{
+	int ret;
 	if (n->poisoned)
 		return -EIO;
-	n->last_page = page;
-	wr(n->sn, SN_CS, 0);
-	ret = sn_tx(n, (0x13U << 24) | page, 4);
-	wr(n->sn, SN_CS, 1);
+	if (n->dma_active)
+		return -EBUSY;
+	if (!n->allocation || !n->buf ||
+	    (n->dma & (ARCH_DMA_MINALIGN - 1)) ||
+	    n->dma > 0x10000000 - BUF_BYTES)
+		return -EINVAL;
+	ret = sn_wait(n);
 	if (ret)
 		return ret;
-	for (tries = 0; tries < 200; tries++) {
-		ret = sn_feature(n, 0xc0, &status);
-		if (ret)
-			return ret;
-		if (!(status & BIT(0)))
-			break;
-		udelay(50);
-	}
-	if (tries == 200) {
-		n->timeouts++;
-		n->poisoned = true;
-		return -ETIMEDOUT;
-	}
+	wmb();
+	wr(n->sn, SN_DMA_ADDR, n->dma);
+	wr(n->sn, SN_DMA_LEN, (n->read_width << 28) | (PAGE_BYTES + OOB_BYTES));
+	ret = sn_wait(n);
+	if (ret)
+		return ret;
+	n->dma_active = true;
+	wr(n->sn, SN_DMA_TRIG, 0);
 	return 0;
 }
 
-static int sn_cache_read(struct rtl9607c_nand *n, unsigned int column,
-			 u8 *buf, unsigned int len)
+static int sn_dma_finish(struct rtl9607c_nand *n)
+{
+	u32 status;
+	int ret;
+	if (!n->dma_active)
+		return -EINVAL;
+	ret = read_poll_timeout(rd, status, !(status & SN_DMA_BUSY), 1, 2000,
+                         n->sn, SN_STATUS);
+	if (ret) {
+		n->timeouts++;
+		n->poisoned = true;
+		dev_err(n->dev, "NAND DMA timeout; buffers retained, reads disabled\n");
+		return ret;
+	}
+	ret = sn_wait(n);
+	if (!ret) {
+		rmb();
+		n->dma_active = false;
+	}
+	return ret;
+}
+
+static int sn_cache_begin(struct rtl9607c_nand *n)
 {
 	int ret;
+	if (n->poisoned || n->dma_active)
+		return -EIO;
+	n->cached_valid = false;
+	ret = sn_select(n, false);
+	if (ret)
+		return ret;
+	ret = sn_tx(n, n->read_width == 2 ? 0x6b000000 :
+               n->read_width == 1 ? 0x3b000000 : 0x03000000, 4);
+	if (!ret)
+		ret = sn_dma_begin(n);
+	if (ret && !n->dma_active)
+		sn_select(n, true); /* Retain the original start error. */
+	return ret;
+}
 
-	wr(n->sn, SN_CS, 0);
-	/* 0x03, two column bytes, one dummy byte; 1-1-1 mode. */
+static int sn_cache_finish(struct rtl9607c_nand *n)
+{
+	int ret = sn_dma_finish(n);
+	if (!n->dma_active) {
+		int endret = sn_select(n, true);
+		if (!ret)
+			ret = endret;
+	}
+	return ret;
+}
+
+static int sn_cache_read(struct rtl9607c_nand *n, unsigned int column,
+                         u8 *buf, unsigned int len)
+{
+	int ret, endret;
+	if (n->poisoned || n->dma_active)
+		return -EIO;
+	if (!len || column >= PAGE_BYTES + OOB_BYTES ||
+	    len > PAGE_BYTES + OOB_BYTES - column)
+		return -EINVAL;
+	if (!column && buf == n->buf && len == PAGE_BYTES + OOB_BYTES) {
+		ret = sn_cache_begin(n);
+		return ret ? ret : sn_cache_finish(n);
+	}
+	n->cached_valid = false;
+	ret = sn_select(n, false);
+	if (ret)
+		return ret;
+	/* Partial reads, including bad-block markers, retain single-lane PIO. */
 	ret = sn_tx(n, 0x03000000 | (column << 8), 4);
 	if (!ret)
 		ret = sn_rx(n, buf, len);
-	wr(n->sn, SN_CS, 1);
-	return ret;
+	endret = sn_select(n, true);
+	return ret ? ret : endret;
+}
+
+/* Both buffers are driver-owned. Swapping CPU views does not change the
+ * outstanding NAND DMA destination. BCH uses the current buffer's address.
+ */
+static void sn_swap_buffers(struct rtl9607c_nand *n)
+{
+	swap(n->allocation, n->next_allocation);
+	swap(n->buf, n->next_buf);
+	swap(n->dma, n->next_dma);
+	swap(n->cached_valid, n->next_cached_valid);
 }
 
 static int sn_page(struct rtl9607c_nand *n, u32 page)
@@ -179,39 +355,81 @@ static int sn_page(struct rtl9607c_nand *n, u32 page)
 	return ret;
 }
 
+/* CPU reads use a clean cached alias only after the engines stop. Writes
+ * always use the uncached alias. An ECC correction invalidates the CPU view.
+ */
+static const u8 *sn_cpu_view(struct rtl9607c_nand *n)
+{
+	if (!n->cached_valid) {
+		invalidate_dcache_range((ulong)n->allocation,
+				       (ulong)n->allocation + BUF_BYTES);
+		n->cached_valid = true;
+	}
+	return n->allocation;
+}
+
 static int erased_sector(const u8 *data, const u8 *tag)
 {
 	unsigned int i, flips = 0;
-
-	for (i = 0; i < 512; i++)
-		flips += hweight8(~data[i]);
-	for (i = 0; i < 16; i++)
-		flips += hweight8(~tag[i]);
-	return flips <= 4 ? flips : -1; /* stock MAX_ALLOWED_ERR_IN_BLANK_PAGE */
+	u32 word;
+	/* Test four bytes at once. All-ones words need no population count.
+	 * get_unaligned keeps this correct for either alignment or byte order.
+	 */
+	for (i = 0; i < 512; i += sizeof(word)) {
+		word = get_unaligned((const u32 *)(data + i));
+		if (word != ~0U) {
+			flips += hweight32(~word);
+			if (flips > 4)
+				return -1;
+		}
+	}
+	for (i = 0; i < 16; i += sizeof(word)) {
+		word = get_unaligned((const u32 *)(tag + i));
+		if (word != ~0U) {
+			flips += hweight32(~word);
+			if (flips > 4)
+				return -1;
+		}
+	}
+	return (int)flips;
 }
 
 static int bch_decode(struct rtl9607c_nand *n)
 {
 	unsigned int sector, bits, max_bits = 0;
 	u8 *tag = n->buf + SCRATCH_OFF;
+	const u8 *cached = sn_cpu_view(n);
+	u8 packed[16] __aligned(4);
 	u32 cfg, status;
 	int ret;
 	bool ecc_error = false;
 
+	/* NAND DMA has finished. The cached alias is never written; invalidate
+	 * it before examining data, and again before copying corrected output.
+	 */
+
 	for (sector = 0; sector < 4; sector++) {
-		memcpy(tag, n->buf + PAGE_BYTES + sector * 6, 6);
-		memcpy(tag + 6, n->buf + PAGE_BYTES + 24 + sector * 10, 10);
+		memcpy(packed, cached + PAGE_BYTES + sector * 6, 6);
+		memcpy(packed + 6, cached + PAGE_BYTES + 24 + sector * 10, 10);
 		/* Inspect erased data BEFORE the decoder can modify it. */
-		ret = erased_sector(n->buf + sector * 512, tag);
+		ret = erased_sector(cached + sector * 512, packed);
 		if (ret >= 0) {
-			memset(n->buf + sector * 512, 0xff, 512);
-			memset(n->buf + PAGE_BYTES + sector * 6, 0xff, 6);
-			memset(n->buf + PAGE_BYTES + 24 + sector * 10, 0xff, 10);
+			if (ret) {
+				n->cached_valid = false;
+				memset(n->buf + sector * 512, 0xff, 512);
+				memset(n->buf + PAGE_BYTES + sector * 6, 0xff, 6);
+				memset(n->buf + PAGE_BYTES + 24 + sector * 10, 0xff, 10);
+			}
 			n->mtd->ecc_stats.corrected += ret;
 			n->corrected += ret;
 			max_bits = max_t(unsigned int, max_bits, ret);
 			continue;
 		}
+		/* Four aligned stores avoid sixteen uncached byte transactions. */
+		((u32 *)tag)[0] = ((u32 *)packed)[0];
+		((u32 *)tag)[1] = ((u32 *)packed)[1];
+		((u32 *)tag)[2] = ((u32 *)packed)[2];
+		((u32 *)tag)[3] = ((u32 *)packed)[3];
 		cfg = rd(n->ecc, ECC_CFG);
 		cfg = (cfg & ~GENMASK(29, 28)) | BIT(20); /* BCH6, dummy-ready */
 		wr(n->ecc, ECC_CFG, cfg);
@@ -233,6 +451,7 @@ static int bch_decode(struct rtl9607c_nand *n)
 		}
 		rmb();
 		if (status & BIT(8)) {
+			n->cached_valid = false;
 			n->mtd->ecc_stats.failed++;
 			n->failed++;
 			dev_warn(n->dev, "uncorrectable BCH page=%u sector=%u status=%08x\n",
@@ -242,6 +461,7 @@ static int bch_decode(struct rtl9607c_nand *n)
 		}
 		bits = (status >> 12) & 0xff;
 		if (bits > 6) {
+			n->cached_valid = false;
 			n->mtd->ecc_stats.failed++;
 			n->failed++;
 			ecc_error = true;
@@ -250,7 +470,10 @@ static int bch_decode(struct rtl9607c_nand *n)
 		n->mtd->ecc_stats.corrected += bits;
 		n->corrected += bits;
 		max_bits = max(max_bits, bits);
-		memcpy(n->buf + PAGE_BYTES + sector * 6, tag, 6);
+		if (bits) {
+			n->cached_valid = false;
+			memcpy(n->buf + PAGE_BYTES + sector * 6, tag, 6);
+		}
 	}
 	return ecc_error ? -EBADMSG : (int)max_bits;
 }
@@ -263,7 +486,7 @@ static int nand_read_oob(struct mtd_info *mtd, loff_t from, struct mtd_oob_ops *
 	unsigned int avail = ops->mode == MTD_OPS_AUTO_OOB ? 20 : OOB_BYTES;
 	u32 page = from / PAGE_BYTES;
 	int ret = 0, max_bits = 0;
-	bool ecc_error = false;
+	bool ecc_error = false, prefetched = false, next, dma_prefetched = false;
 
 	if (ops->mode != MTD_OPS_RAW && ops->mode != MTD_OPS_PLACE_OOB &&
 	    ops->mode != MTD_OPS_AUTO_OOB)
@@ -277,7 +500,35 @@ static int nand_read_oob(struct mtd_info *mtd, loff_t from, struct mtd_oob_ops *
 			ret = -EINVAL;
 			break;
 		}
-		ret = sn_page(n, page++);
+		if (dma_prefetched) {
+			/* The previous iteration has already completed this DMA. */
+			dma_prefetched = false;
+			ret = 0;
+			n->last_page = page;
+		} else {
+			ret = prefetched ? sn_finish_page(n, page) : sn_load_page(n, page);
+			prefetched = false;
+			if (!ret)
+				ret = sn_cache_read(n, 0, n->buf, PAGE_BYTES + OOB_BYTES);
+		}
+		if (!ret)
+			n->pages++;
+		next = page + 1 < CHIP_BYTES / PAGE_BYTES &&
+			(data_left > PAGE_BYTES - off || oob_left > avail - oob_off);
+		if (!ret && next) {
+			ret = sn_start_page(n, page + 1);
+			prefetched = !ret;
+			if (!ret && n->next_allocation) {
+				ret = sn_finish_page(n, page + 1);
+				prefetched = false;
+				if (!ret) {
+					sn_swap_buffers(n);
+					ret = sn_cache_begin(n);
+					sn_swap_buffers(n);
+				}
+				n->last_page = page;
+			}
+		}
 		if (!ret && ops->mode != MTD_OPS_RAW)
 			ret = bch_decode(n);
 		else if (!ret)
@@ -291,22 +542,49 @@ static int nand_read_oob(struct mtd_info *mtd, loff_t from, struct mtd_oob_ops *
 		max_bits = max(max_bits, ret);
 		chunk = min_t(size_t, data_left, PAGE_BYTES - off);
 		if (chunk) {
-			memcpy(ops->datbuf + ops->retlen, n->buf + off, chunk);
+			memcpy(ops->datbuf + ops->retlen, sn_cpu_view(n) + off, chunk);
 			ops->retlen += chunk;
 			data_left -= chunk;
 		}
 		chunk = min_t(size_t, oob_left, avail - oob_off);
 		if (chunk) {
 			memcpy(ops->oobbuf + ops->oobretlen,
-			       n->buf + PAGE_BYTES + oob_off +
+			       sn_cpu_view(n) + PAGE_BYTES + oob_off +
 			       (ops->mode == MTD_OPS_AUTO_OOB ? 2 : 0), chunk);
 			ops->oobretlen += chunk;
 			oob_left -= chunk;
 		}
+		if (n->dma_active) {
+			ret = sn_cache_finish(n);
+			if (ret)
+				break;
+			sn_swap_buffers(n);
+			dma_prefetched = true;
+		}
 		off = oob_off = 0;
-		schedule();
+		page++;
+		/* Dispatch watchdog/network callbacks at least every 32 KiB
+		 * (about 1.5 ms here), and at the end of every request. No cache
+		 * DMA remains active when callbacks run.
+		 */
+		if (!(n->pages & 15) || (!data_left && !oob_left))
+			schedule();
 	}
 
+	/* BCH and NAND are independent engines. A BCH failure must not leave
+	 * a successful NAND DMA transaction selected; both buffers are retained
+	 * permanently if either engine timed out.
+	 */
+	if (n->dma_active) {
+		int endret = sn_cache_finish(n);
+		if (endret && ret >= 0)
+			ret = endret;
+	}
+	if (prefetched && !n->poisoned) {
+		int endret = sn_finish_page(n, page + 1);
+		if (endret && ret >= 0)
+			ret = endret;
+	}
 	return ret < 0 ? ret : ecc_error ? -EBADMSG : max_bits;
 }
 
@@ -555,20 +833,56 @@ static int oob_ecc(struct mtd_info *mtd, int section, struct mtd_oob_region *r)
 
 static const struct mtd_ooblayout_ops oob_ops = { .rfree = oob_free, .ecc = oob_ecc };
 
+static int sn_choose_read_width(struct rtl9607c_nand *n, unsigned int lanes)
+{
+	static const u32 pages[] = { 0, 128, 512, CHIP_BYTES / PAGE_BYTES - 1 };
+	u8 *reference;
+	unsigned int i;
+	int ret = 0;
+	u8 width;
+	if (lanes == 1)
+		return 0;
+	if (lanes != 2 && lanes != 4)
+		return -EINVAL;
+	width = lanes == 4 ? 2 : 1;
+	reference = malloc(PAGE_BYTES + OOB_BYTES);
+	if (!reference)
+		return -ENOMEM;
+	for (i = 0; i < ARRAY_SIZE(pages); i++) {
+		n->read_width = 0;
+		ret = sn_page(n, pages[i]);
+		if (ret)
+			break;
+		memcpy(reference, sn_cpu_view(n), PAGE_BYTES + OOB_BYTES);
+		n->read_width = width;
+		ret = sn_cache_read(n, 0, n->buf, PAGE_BYTES + OOB_BYTES);
+		if (ret)
+			break;
+		if (memcmp(reference, sn_cpu_view(n), PAGE_BYTES + OOB_BYTES)) {
+			n->read_width = 0;
+			dev_warn(n->dev, "wide read calibration failed; using single lane\n");
+			break;
+		}
+	}
+	free(reference);
+	return ret;
+}
+
 static int rtl9607c_nand_probe(struct udevice *dev)
 {
 	struct rtl9607c_nand *n = dev_get_priv(dev);
 	struct mtd_info *mtd = dev_get_uclass_priv(dev);
-	u8 id[3], config;
+	u8 id[5], config;
 	int ret;
 
 	n->dev = dev;
+	n->read_poll_us = 50;
 	n->mtd = mtd;
 	n->sn = dev_remap_addr_index(dev, 0);
 	n->ecc = dev_remap_addr_index(dev, 1);
 	if (!n->sn || !n->ecc)
 		return -EINVAL;
-	/* Retain inherited divider/timings; use native 1-1-1 PIO format. */
+	/* Retain inherited divider/timings; commands use native single-lane PIO. */
 	wr(n->sn, SN_CFG, rd(n->sn, SN_CFG) & ~BIT(20));
 	wr(n->sn, SN_CS, 0);
 	ret = sn_tx(n, 0x9f000000, 2);
@@ -577,7 +891,8 @@ static int rtl9607c_nand_probe(struct udevice *dev)
 	wr(n->sn, SN_CS, 1);
 	if (ret)
 		return ret;
-	if (id[0] != 0xc8 || id[1] != 0x01) {
+	if (id[0] != 0xc8 || id[1] != 0x01 ||
+	    id[2] != 0x7f || id[3] != 0x7f || id[4] != 0x7f) {
 		dev_err(dev, "unsupported NAND ID %02x:%02x:%02x\n", id[0], id[1], id[2]);
 		return -ENODEV;
 	}
@@ -597,6 +912,22 @@ static int rtl9607c_nand_probe(struct udevice *dev)
 	flush_dcache_range((ulong)n->allocation, (ulong)n->allocation + BUF_BYTES);
 	n->buf = (void *)CKSEG1ADDR(n->allocation);
 	n->dma = virt_to_phys(n->allocation);
+	ret = sn_choose_read_width(n, dev_read_u32_default(dev, "spi-rx-bus-width", 1));
+	if (ret) {
+		if (!n->poisoned)
+			free(n->allocation);
+		return ret;
+	}
+	n->next_allocation = memalign(ARCH_DMA_MINALIGN, BUF_BYTES);
+	if (n->next_allocation) {
+		flush_dcache_range((ulong)n->next_allocation,
+				   (ulong)n->next_allocation + BUF_BYTES);
+		n->next_buf = (void *)CKSEG1ADDR(n->next_allocation);
+		n->next_dma = virt_to_phys(n->next_allocation);
+	}
+	n->read_poll_us = 0;
+	dev_info(dev, "read lanes=%u; original SPI clock/timings retained\n",
+		 n->read_width == 2 ? 4 : n->read_width == 1 ? 2 : 1);
 	*mtd = (struct mtd_info) {
 		.name = "spinand", .type = MTD_NANDFLASH,
 		.flags = MTD_CAP_NANDFLASH & ~MTD_WRITEABLE,
@@ -626,7 +957,8 @@ static int rtl9607c_nand_probe(struct udevice *dev)
 	}
 	if (ret && !n->poisoned) {
 		free(n->allocation);
-		n->allocation = NULL;
+		free(n->next_allocation);
+		n->allocation = n->next_allocation = NULL;
 	}
 	if (!ret)
 		dev_info(dev, "128 MiB NAND, stock BCH6; writes %s (controller scope enforced)\n",
@@ -645,7 +977,8 @@ static int rtl9607c_nand_remove(struct udevice *dev)
 	if (ret)
 		return ret;
 	free(n->allocation);
-	n->allocation = NULL;
+	free(n->next_allocation);
+	n->allocation = n->next_allocation = NULL;
 	return 0;
 }
 
@@ -661,3 +994,7 @@ U_BOOT_DRIVER(rtl9607c_spinand_ro) = {
 	.remove = rtl9607c_nand_remove,
 	.priv_auto = sizeof(struct rtl9607c_nand),
 };
+
+#if CONFIG_IS_ENABLED(RTL9607C_NAND_READ_TEST)
+#include "rtl9607c-spinand-test.h"
+#endif

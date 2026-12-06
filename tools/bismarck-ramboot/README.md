@@ -117,3 +117,70 @@ console; PHY calibration and Ethernet need separate validation.
 
 Raw logs, dump contents and local manifests are private test artifacts. Keep them
 outside tracked source. No commit or publication is performed by these tools.
+
+
+## Read-only NAND performance tests
+
+The RTL9607Cv2 NAND reader supports the board device-tree property
+`spi-rx-bus-width = <4>`. Commands and addresses remain single-lane; only
+full-page cache data uses the documented `6b` quad-output command. The driver
+compares complete data and spare bytes against single-lane reads at four
+physical page locations before accepting wider reads. A comparison failure
+falls back to single-lane operation; an engine timeout quarantines the DMA
+buffer and fails the probe. Clock divider, feature/OTP registers and the
+factory BCH6/tag format are not changed.
+
+Build with `CONFIG_RTL9607C_NAND_READ_TEST=y` only for engineering RAM boots.
+The normal configuration leaves these diagnostic commands out:
+
+```
+nandreadtest 2 0 1 1800000 512 3 1 verify
+nandfaulttest 3000
+```
+
+`nandreadtest` arguments select data width (0/1/2 means one/two/four lanes),
+ready-poll delay, array/BCH overlap, physical byte offset in hexadecimal,
+page count, repetitions, mode, and the literal `verify`. Allocation and
+physical-read bounds are checked. Page count is limited to 8192; allocation
+can fail earlier under the ordinary U-Boot heap limit. Modes are raw main
+plus spare (0), BCH-checked main plus spare (1), repeated cache reads with
+CPU copies (2), cache-engine-only throughput (3), and the actual multi-page MTD/BCH path (4). Modes 0 and 1 compare
+all returned bytes to independent single-lane baseline reads outside the
+timed section. Mode 3 verifies the final repeated cache page and excludes
+new array reads, BCH and per-page CPU copies; its throughput must never be
+reported as sustained unique-page NAND throughput. Mode 4 compares contiguous
+main and spare output against single-lane BCH baseline reads, exercising the
+normal read callback and both private DMA buffers.
+
+`nandfaulttest` searches at most 64 physical pages for programmed sectors,
+then injects one through six bit errors in each sector of the private RAM
+buffer and verifies BCH correction and CPU-cache visibility against the
+unmodified reference. NAND data is never programmed or erased by this test. With both buffers
+available, the correction test runs while a separate NAND cache DMA is active
+and validates that second buffer as well.
+
+The GEN2 chip-select register is asynchronous. Every read transaction must
+observe the selected/deasserted state in the status register before the
+next command. Omitting the deassert acknowledgement caused repeated quad
+cache reads to return all ones even though less demanding page-read tests
+passed. Keep the acknowledgement and bounded timeout when optimizing.
+
+Run the host regressions before a hardware test:
+
+```
+python3 tools/bismarck-ramboot/test_nand_dma.py
+python3 tools/bismarck-ramboot/test_erased_sector.py
+python3 tools/bismarck-ramboot/test_nand_select.py
+python3 tools/bismarck-ramboot/test_nand_cache_ecc.py
+python3 tools/bismarck-ramboot/test_nand_read_pipeline.py
+```
+
+All engine buffers stay private and aligned. Cached CPU views are read-only,
+invalidated after DMA and after corrections. Multi-page reads may issue the
+next array read only after the preceding cache transfer completes; the
+independent BCH engine and CPU copy can run during that array read. A second
+private 4 KiB allocation permits the next cache transfer to run concurrently
+with BCH/copy work on the preceding page. If that allocation is unavailable,
+the original single-buffer path remains supported. Pending
+prefetches are drained on ordinary errors, and timed-out engines remain
+quarantined. Programming/erasure scope is unchanged by these read changes.
